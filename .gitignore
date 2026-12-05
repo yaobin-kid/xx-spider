@@ -2,7 +2,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 server/.venv/
-data/
+/data/
 web/node_modules/
 web/dist/
 clients/android/.gradle/
