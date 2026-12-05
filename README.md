@@ -46,4 +46,6 @@ docker build -t avspider:latest .
 ### 3. 移动端工程打开方式
 
 - **Android**：使用 Android Studio 打开 `clients/android/` 目录，编译运行至真机或模拟器。
-- **iOS**：在 macOS 上进入 `clients/ios/` 运行 `xcodegen generate` 生成 `.xcodeproj` 后使用 Xcode 打开构建。
+- **iOS**：
+  - **云端编译（推荐）**：仓库已配置 `.github/workflows/ios-build.yml`，推送至 `main` 或在 GitHub Actions 手动触发 `Build iOS Unsigned IPA` 后，即可在 Artifacts 中下载未签名安装包 `AVSpider-ios-unsigned.ipa`（可用 AltStore / Sideloadly / 爱思助手签名安装，或使用 TrollStore 安装）。
+  - **Mac 本地编译**：在 macOS 上进入 `clients/ios/` 运行 `xcodegen generate` 生成 `.xcodeproj` 后使用 Xcode 打开构建。

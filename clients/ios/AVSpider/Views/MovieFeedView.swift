@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct AuthCoverView: View {
     @EnvironmentObject var api: APIClient
