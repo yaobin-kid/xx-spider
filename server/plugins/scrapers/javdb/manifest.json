@@ -1,0 +1,15 @@
+{
+  "id": "javdb",
+  "name": "JavDB 内置采集插件",
+  "version": "1.0.0",
+  "domains": ["javdb.com"],
+  "requiresProxy": true,
+  "requiresCfBypass": true,
+  "defaultEnabled": true,
+  "defaultConfig": {
+    "baseUrl": "https://javdb.com",
+    "listPath": "/tags?c10=1",
+    "cookie": "",
+    "maxItems": 40
+  }
+}

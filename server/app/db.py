@@ -1,0 +1,136 @@
+"""SQLite database initialization and connection helpers."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plugin_configs (
+    kind TEXT NOT NULL,
+    plugin_id TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (kind, plugin_id)
+);
+
+CREATE TABLE IF NOT EXISTS movies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail_url TEXT NOT NULL DEFAULT '',
+    detail_local_path TEXT NOT NULL DEFAULT '',
+    cover_url TEXT NOT NULL DEFAULT '',
+    cover_referer TEXT NOT NULL DEFAULT '',
+    cover_local_path TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    download_status TEXT NOT NULL DEFAULT 'not_downloaded',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_movies_source_external
+    ON movies (source_id, external_id);
+CREATE INDEX IF NOT EXISTS idx_movies_status ON movies (download_status);
+CREATE INDEX IF NOT EXISTS idx_movies_updated ON movies (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS magnets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    movie_id INTEGER NOT NULL,
+    info_hash TEXT NOT NULL,
+    magnet_uri TEXT NOT NULL,
+    file_name TEXT NOT NULL DEFAULT '',
+    size_text TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    pushed_count INTEGER NOT NULL DEFAULT 0,
+    last_pushed_at TEXT,
+    FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_magnets_info_hash ON magnets (info_hash);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_magnets_movie_hash ON magnets (movie_id, info_hash);
+
+CREATE TABLE IF NOT EXISTS download_tasks (
+    id TEXT PRIMARY KEY,
+    movie_id INTEGER NOT NULL,
+    magnet_id INTEGER NOT NULL,
+    info_hash TEXT NOT NULL,
+    downloader_id TEXT NOT NULL,
+    external_task_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE,
+    FOREIGN KEY (magnet_id) REFERENCES magnets(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_download_tasks_movie ON download_tasks (movie_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_download_tasks_hash ON download_tasks (info_hash);
+"""
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    """Thread-safe lightweight SQLite wrapper with schema migration."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.init_schema()
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    @contextmanager
+    def session(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def init_schema(self) -> None:
+        with self.session() as conn:
+            conn.executescript(SCHEMA_SQL)

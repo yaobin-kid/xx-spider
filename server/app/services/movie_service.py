@@ -1,0 +1,467 @@
+"""Movie persistence, deduplication, and on-demand local cover/detail serving."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import re
+from typing import Any
+
+from ..db import Database, utc_now_iso
+from ..models import (
+    IngestMovieRequest,
+    MagnetOut,
+    MovieDetailOut,
+    MovieListResponse,
+    MovieSummaryOut,
+)
+from .network_service import NetworkService
+from .plugin_manager import PluginManager
+from .storage_service import StorageService
+
+logger = logging.getLogger(__name__)
+
+BTIH_RE = re.compile(r"xt=urn:btih:([A-Za-z0-9]{32,40})", re.IGNORECASE)
+
+
+def extract_info_hash(magnet_uri: str) -> str:
+    """Extract and normalize a 40-char lowercase hex InfoHash from a magnet URI."""
+    match = BTIH_RE.search(magnet_uri.strip())
+    if match:
+        token = match.group(1)
+        if len(token) == 32:
+            try:
+                raw = base64.b32decode(token.upper())
+                return raw.hex().lower()
+            except Exception:
+                pass
+        return token.lower()
+    return hashlib.sha1(magnet_uri.strip().encode("utf-8")).hexdigest().lower()
+
+
+class MovieService:
+    """Manages local movie records, deduplication, and cover/detail snapshots."""
+
+    def __init__(
+        self,
+        db: Database,
+        storage: StorageService,
+        network: NetworkService,
+        plugins: PluginManager,
+    ) -> None:
+        self.db = db
+        self.storage = storage
+        self.network = network
+        self.plugins = plugins
+
+    def _row_to_summary(self, row: Any, magnet_count: int = 0) -> MovieSummaryOut:
+        tags = json.loads(row["tags"] or "[]")
+        return MovieSummaryOut(
+            id=int(row["id"]),
+            sourceId=row["source_id"],
+            externalId=row["external_id"],
+            title=row["title"],
+            detailUrl=row["detail_url"],
+            coverUrl=row["cover_url"],
+            hasLocalCover=self.storage.has_file(row["cover_local_path"]),
+            hasLocalDetail=self.storage.has_file(row["detail_local_path"]),
+            tags=tags,
+            downloadStatus=row["download_status"],
+            magnetCount=magnet_count,
+            createdAt=row["created_at"],
+            updatedAt=row["updated_at"],
+        )
+
+    def list_movies(
+        self,
+        *,
+        source_id: str | None = None,
+        keyword: str | None = None,
+        status: str | None = None,
+        page: int = 1,
+        size: int = 24,
+    ) -> MovieListResponse:
+        page = max(1, page)
+        size = max(1, min(size, 100))
+        where_clauses: list[str] = []
+        params: list[Any] = []
+
+        if source_id:
+            where_clauses.append("m.source_id = ?")
+            params.append(source_id.strip())
+        if status:
+            where_clauses.append("m.download_status = ?")
+            params.append(status.strip())
+        if keyword:
+            kw = f"%{keyword.strip()}%"
+            where_clauses.append("(m.title LIKE ? OR m.external_id LIKE ? OR m.tags LIKE ?)")
+            params.extend([kw, kw, kw])
+
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        offset = (page - 1) * size
+
+        with self.db.session() as conn:
+            total_row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM movies m {where_sql}",
+                params,
+            ).fetchone()
+            total = int(total_row["cnt"]) if total_row else 0
+
+            rows = conn.execute(
+                f"""
+                SELECT m.*, COUNT(mg.id) AS magnet_count
+                FROM movies m
+                LEFT JOIN magnets mg ON mg.movie_id = m.id
+                {where_sql}
+                GROUP BY m.id
+                ORDER BY m.updated_at DESC, m.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, size, offset],
+            ).fetchall()
+
+        return MovieListResponse(
+            items=[self._row_to_summary(r, int(r["magnet_count"])) for r in rows],
+            total=total,
+            page=page,
+            size=size,
+        )
+
+    def get_movie_detail(self, movie_id: int) -> MovieDetailOut | None:
+        with self.db.session() as conn:
+            row = conn.execute("SELECT * FROM movies WHERE id = ?", (movie_id,)).fetchone()
+            if not row:
+                return None
+            magnet_rows = conn.execute(
+                "SELECT * FROM magnets WHERE movie_id = ? ORDER BY id ASC",
+                (movie_id,),
+            ).fetchall()
+
+        magnets = [
+            MagnetOut(
+                id=int(m["id"]),
+                movieId=int(m["movie_id"]),
+                infoHash=m["info_hash"],
+                magnetUri=m["magnet_uri"],
+                fileName=m["file_name"],
+                sizeText=m["size_text"],
+                sizeBytes=int(m["size_bytes"]),
+                pushedCount=int(m["pushed_count"]),
+                lastPushedAt=m["last_pushed_at"],
+            )
+            for m in magnet_rows
+        ]
+        summary = self._row_to_summary(row, len(magnets))
+        return MovieDetailOut(
+            **summary.model_dump(),
+            detailLocalPath=row["detail_local_path"],
+            coverLocalPath=row["cover_local_path"],
+            magnets=magnets,
+        )
+
+    async def save_scraped_item(self, source_id: str, item: dict[str, Any]) -> int:
+        """Persist or incrementally update a single movie item and its local assets."""
+        external_id = str(item.get("externalId") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not external_id or not title:
+            raise ValueError("影片缺少 externalId 或 title")
+
+        detail_url = str(item.get("detailUrl") or "").strip()
+        detail_html = str(item.get("detailHtml") or "")
+        cover_url = str(item.get("coverUrl") or "").strip()
+        cover_referer = str(item.get("coverReferer") or detail_url or "").strip()
+        tags = [str(t) for t in (item.get("tags") or []) if str(t).strip()]
+        now = utc_now_iso()
+
+        detail_local_path = ""
+        if detail_html.strip():
+            detail_local_path = self.storage.save_detail_html(
+                source_id=source_id,
+                external_id=external_id,
+                html_content=detail_html,
+            )
+
+        with self.db.session() as conn:
+            existing = conn.execute(
+                "SELECT * FROM movies WHERE source_id = ? AND external_id = ?",
+                (source_id, external_id),
+            ).fetchone()
+
+            if existing:
+                movie_id = int(existing["id"])
+                final_detail_path = detail_local_path or existing["detail_local_path"]
+                final_cover_path = existing["cover_local_path"]
+                conn.execute(
+                    """
+                    UPDATE movies
+                    SET title = ?, detail_url = COALESCE(NULLIF(?, ''), detail_url),
+                        detail_local_path = ?, cover_url = COALESCE(NULLIF(?, ''), cover_url),
+                        cover_referer = COALESCE(NULLIF(?, ''), cover_referer),
+                        tags = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        title,
+                        detail_url,
+                        final_detail_path,
+                        cover_url,
+                        cover_referer,
+                        json.dumps(tags, ensure_ascii=False),
+                        now,
+                        movie_id,
+                    ),
+                )
+            else:
+                final_cover_path = ""
+                cursor = conn.execute(
+                    """
+                    INSERT INTO movies (
+                        source_id, external_id, title, detail_url, detail_local_path,
+                        cover_url, cover_referer, cover_local_path, tags,
+                        download_status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 'not_downloaded', ?, ?)
+                    """,
+                    (
+                        source_id,
+                        external_id,
+                        title,
+                        detail_url,
+                        detail_local_path,
+                        cover_url,
+                        cover_referer,
+                        json.dumps(tags, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+                movie_id = int(cursor.lastrowid)
+
+            for mag in item.get("magnets") or []:
+                uri = str(mag.get("uri") or "").strip()
+                if not uri:
+                    continue
+                info_hash = extract_info_hash(uri)
+                conn.execute(
+                    """
+                    INSERT INTO magnets (
+                        movie_id, info_hash, magnet_uri, file_name, size_text, size_bytes
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(movie_id, info_hash) DO UPDATE SET
+                        magnet_uri = excluded.magnet_uri,
+                        file_name = COALESCE(NULLIF(excluded.file_name, ''), magnets.file_name),
+                        size_text = COALESCE(NULLIF(excluded.size_text, ''), magnets.size_text),
+                        size_bytes = CASE
+                            WHEN excluded.size_bytes > 0 THEN excluded.size_bytes
+                            ELSE magnets.size_bytes
+                        END
+                    """,
+                    (
+                        movie_id,
+                        info_hash,
+                        uri,
+                        str(mag.get("name") or ""),
+                        str(mag.get("sizeText") or ""),
+                        int(mag.get("sizeBytes") or 0),
+                    ),
+                )
+
+        # Best-effort local cover caching (tolerate remote failures)
+        if cover_url and not self.storage.has_file(final_cover_path):
+            try:
+                await self._download_and_save_cover(
+                    movie_id=movie_id,
+                    source_id=source_id,
+                    external_id=external_id,
+                    cover_url=cover_url,
+                    cover_referer=cover_referer,
+                )
+            except Exception as exc:
+                logger.warning("封面落盘失败 movie_id=%s: %s", movie_id, exc)
+
+        return movie_id
+
+    async def _download_and_save_cover(
+        self,
+        *,
+        movie_id: int,
+        source_id: str,
+        external_id: str,
+        cover_url: str,
+        cover_referer: str,
+    ) -> tuple[bytes, str]:
+        if cover_url.startswith("data:image/"):
+            header, b64_data = cover_url.split(",", 1)
+            ctype = header.split(";")[0].replace("data:", "")
+            raw_bytes = base64.b64decode(b64_data)
+        else:
+            raw_bytes, ctype = await self.network.fetch_bytes(
+                cover_url,
+                source_id=source_id,
+                referer=cover_referer,
+            )
+        rel_path = self.storage.save_cover_bytes(
+            source_id=source_id,
+            external_id=external_id,
+            data=raw_bytes,
+            content_type=ctype,
+            cover_url=cover_url,
+        )
+        with self.db.session() as conn:
+            conn.execute(
+                "UPDATE movies SET cover_local_path = ?, updated_at = ? WHERE id = ?",
+                (rel_path, utc_now_iso(), movie_id),
+            )
+        return raw_bytes, ctype or "image/jpeg"
+
+    async def get_or_fetch_cover(self, movie_id: int) -> tuple[bytes, str] | None:
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT id, source_id, external_id, cover_url, cover_referer, cover_local_path FROM movies WHERE id = ?",
+                (movie_id,),
+            ).fetchone()
+        if not row:
+            return None
+        cached = self.storage.read_cover(row["cover_local_path"])
+        if cached:
+            return cached
+        if not row["cover_url"]:
+            return None
+        return await self._download_and_save_cover(
+            movie_id=int(row["id"]),
+            source_id=row["source_id"],
+            external_id=row["external_id"],
+            cover_url=row["cover_url"],
+            cover_referer=row["cover_referer"],
+        )
+
+    async def get_or_fetch_detail_page(self, movie_id: int) -> str | None:
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT id, source_id, external_id, detail_url, detail_local_path FROM movies WHERE id = ?",
+                (movie_id,),
+            ).fetchone()
+        if not row:
+            return None
+        cached = self.storage.read_detail_html(row["detail_local_path"])
+        if cached is not None:
+            return cached
+        if not row["detail_url"]:
+            return None
+        html = await self.network.fetch_text(row["detail_url"], source_id=row["source_id"])
+        rel_path = self.storage.save_detail_html(
+            source_id=row["source_id"],
+            external_id=row["external_id"],
+            html_content=html,
+        )
+        with self.db.session() as conn:
+            conn.execute(
+                "UPDATE movies SET detail_local_path = ?, updated_at = ? WHERE id = ?",
+                (rel_path, utc_now_iso(), movie_id),
+            )
+        return html
+
+    async def run_scrape(
+        self,
+        *,
+        source_id: str,
+        action: str = "list",
+        category: str = "latest",
+        keyword: str = "",
+        page: int = 1,
+        external_id: str = "",
+        fetch_details: bool = True,
+    ) -> dict[str, Any]:
+        """Run a scraper plugin and persist movies, magnets, covers, and detail HTML."""
+        manifest, _, _ = self.plugins.get_plugin("scraper", source_id)
+        context = self.network.build_scrape_context(
+            source_id=source_id,
+            requires_proxy=bool(manifest.get("requiresProxy", True)),
+            requires_cf_bypass=bool(manifest.get("requiresCfBypass", False)),
+        )
+        payload = {
+            "action": action,
+            "category": category,
+            "keyword": keyword,
+            "page": page,
+            "externalId": external_id,
+            "context": context,
+        }
+        res = await self.plugins.execute_scraper(source_id, payload)
+        items = list(res.get("items") or [])
+        saved_ids: list[int] = []
+        errors: list[str] = []
+        sem = asyncio.Semaphore(4)
+
+        async def _process_item(item: dict[str, Any]) -> None:
+            async with sem:
+                try:
+                    ext_id = str(item.get("externalId") or "").strip()
+                    if (
+                        fetch_details
+                        and action == "list"
+                        and ext_id
+                        and (not item.get("detailHtml") or not item.get("magnets"))
+                    ):
+                        try:
+                            detail_res = await self.plugins.execute_scraper(
+                                source_id,
+                                {
+                                    "action": "detail",
+                                    "category": category,
+                                    "keyword": keyword,
+                                    "page": 1,
+                                    "externalId": ext_id,
+                                    "context": context,
+                                },
+                            )
+                            detail_items = detail_res.get("items") or []
+                            if detail_items:
+                                item = {**item, **detail_items[0]}
+                        except Exception as detail_exc:
+                            logger.warning("详情补抓失败 %s/%s: %s", source_id, ext_id, detail_exc)
+
+                    movie_id = await self.save_scraped_item(source_id, item)
+                    saved_ids.append(movie_id)
+                except Exception as exc:
+                    errors.append(str(exc))
+
+        await asyncio.gather(*(_process_item(it) for it in items))
+
+        return {
+            "sourceId": source_id,
+            "page": res.get("page", page),
+            "hasMore": bool(res.get("hasMore", False)),
+            "savedCount": len(saved_ids),
+            "savedMovieIds": saved_ids,
+            "errors": errors,
+        }
+
+    async def ingest_external_movie(self, req: IngestMovieRequest) -> int:
+        """Persist a movie pushed from the browser extension / userscript."""
+        item = {
+            "externalId": req.externalId,
+            "title": req.title,
+            "detailUrl": req.detailUrl,
+            "detailHtml": req.detailHtml,
+            "coverUrl": req.coverUrl,
+            "coverReferer": req.coverReferer,
+            "tags": req.tags,
+            "magnets": [m.model_dump() for m in req.magnets],
+        }
+        return await self.save_scraped_item(req.sourceId, item)
+
+    def list_sources(self) -> list[dict[str, str]]:
+        """Return known sources from scraper plugins and existing DB rows."""
+        seen: dict[str, str] = {}
+        for p in self.plugins.list_plugins("scraper"):
+            if p.get("enabled"):
+                seen[p["id"]] = str(p["manifest"].get("name") or p["id"])
+        with self.db.session() as conn:
+            rows = conn.execute("SELECT DISTINCT source_id FROM movies ORDER BY source_id").fetchall()
+            for r in rows:
+                sid = r["source_id"]
+                seen.setdefault(sid, sid)
+        return [{"id": k, "name": v} for k, v in seen.items()]

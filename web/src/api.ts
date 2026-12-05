@@ -1,0 +1,207 @@
+import type {
+  DownloadHistoryResponse,
+  DownloadTask,
+  LoginResponse,
+  MovieDetail,
+  MovieListResponse,
+  NetworkSettings,
+  PluginItem,
+  UserInfo,
+} from "./types";
+
+const TOKEN_KEY = "avspider_token";
+const SERVER_KEY = "avspider_server_url";
+
+export function getSavedToken(): string {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+export function setSavedToken(token: string): void {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export function getSavedServerUrl(): string {
+  return localStorage.getItem(SERVER_KEY) || "";
+}
+
+export function setSavedServerUrl(url: string): void {
+  const clean = url.trim().replace(/\/+$/, "");
+  if (clean) localStorage.setItem(SERVER_KEY, clean);
+  else localStorage.removeItem(SERVER_KEY);
+}
+
+let onUnauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: () => void): void {
+  onUnauthorizedHandler = fn;
+}
+
+function buildUrl(path: string): string {
+  const base = getSavedServerUrl();
+  return base ? `${base}${path}` : path;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getSavedToken();
+  const headers = new Headers(init.headers);
+  if (!headers.has("Content-Type") && init.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  const resp = await fetch(buildUrl(path), { ...init, headers });
+  if (resp.status === 401) {
+    setSavedToken("");
+    onUnauthorizedHandler?.();
+    throw new Error("登录状态已过期，请重新登录");
+  }
+  if (!resp.ok) {
+    const errData = await resp.json().catch(() => ({}));
+    throw new Error(errData.detail || `请求失败 (${resp.status})`);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export async function login(username: string, password: string): Promise<LoginResponse> {
+  const resp = await fetch(buildUrl("/api/auth/login"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!resp.ok) {
+    const errData = await resp.json().catch(() => ({}));
+    throw new Error(errData.detail || "账号或密码错误");
+  }
+  const data = (await resp.json()) as LoginResponse;
+  setSavedToken(data.token);
+  return data;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await request("/api/auth/logout", { method: "POST" });
+  } finally {
+    setSavedToken("");
+  }
+}
+
+export function getMe(): Promise<UserInfo> {
+  return request<UserInfo>("/api/auth/me");
+}
+
+export function changePassword(oldPassword: string, newPassword: string): Promise<{ ok: boolean }> {
+  return request("/api/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ oldPassword, newPassword }),
+  });
+}
+
+export function getSources(): Promise<{ items: Array<{ id: string; name: string }> }> {
+  return request("/api/sources");
+}
+
+export function listMovies(params: {
+  sourceId?: string;
+  keyword?: string;
+  status?: string;
+  page?: number;
+  size?: number;
+}): Promise<MovieListResponse> {
+  const sp = new URLSearchParams();
+  if (params.sourceId) sp.set("sourceId", params.sourceId);
+  if (params.keyword) sp.set("keyword", params.keyword);
+  if (params.status) sp.set("status", params.status);
+  sp.set("page", String(params.page ?? 1));
+  sp.set("size", String(params.size ?? 24));
+  return request<MovieListResponse>(`/api/movies?${sp.toString()}`);
+}
+
+export function getMovieDetail(id: number): Promise<MovieDetail> {
+  return request<MovieDetail>(`/api/movies/${id}`);
+}
+
+export async function fetchCoverBlobUrl(movieId: number): Promise<string> {
+  const token = getSavedToken();
+  const resp = await fetch(buildUrl(`/api/movies/${movieId}/cover`), {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new Error("cover unavailable");
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function fetchDetailPageHtml(movieId: number): Promise<string> {
+  const token = getSavedToken();
+  const resp = await fetch(buildUrl(`/api/movies/${movieId}/detail-page`), {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (resp.status === 401) {
+    setSavedToken("");
+    onUnauthorizedHandler?.();
+    throw new Error("未登录");
+  }
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throw new Error(err.detail || "暂无本地详情页快照");
+  }
+  return resp.text();
+}
+
+export function pushDownload(payload: {
+  movieId: number;
+  magnetId?: number;
+  downloaderId?: string;
+}): Promise<DownloadTask> {
+  return request<DownloadTask>("/api/downloads/push", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listDownloadHistory(page = 1, size = 30): Promise<DownloadHistoryResponse> {
+  return request<DownloadHistoryResponse>(`/api/downloads/history?page=${page}&size=${size}`);
+}
+
+export function getNetworkSettings(): Promise<NetworkSettings> {
+  return request<NetworkSettings>("/api/settings/network");
+}
+
+export function updateNetworkSettings(payload: NetworkSettings): Promise<NetworkSettings> {
+  return request<NetworkSettings>("/api/settings/network", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listPlugins(): Promise<{ items: PluginItem[] }> {
+  return request<{ items: PluginItem[] }>("/api/plugins");
+}
+
+export function updatePlugin(
+  kind: "scraper" | "downloader",
+  id: string,
+  payload: { enabled?: boolean; config?: Record<string, unknown> }
+): Promise<PluginItem> {
+  return request<PluginItem>(`/api/plugins/${kind}/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function runScrape(payload: {
+  sourceId: string;
+  keyword?: string;
+  page?: number;
+}): Promise<{ savedCount: number; errors: string[] }> {
+  return request("/api/scrape/run", {
+    method: "POST",
+    body: JSON.stringify({
+      sourceId: payload.sourceId,
+      action: "list",
+      keyword: payload.keyword || "",
+      page: payload.page ?? 1,
+      fetchDetails: true,
+    }),
+  });
+}

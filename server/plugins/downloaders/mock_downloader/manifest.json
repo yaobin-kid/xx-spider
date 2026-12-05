@@ -1,0 +1,12 @@
+{
+  "id": "mock_downloader",
+  "name": "内置模拟下载器（本地联调）",
+  "version": "1.0.0",
+  "defaultEnabled": true,
+  "defaultConfig": {
+    "endpoint": "local://mock",
+    "username": "",
+    "password": "",
+    "extra": {}
+  }
+}

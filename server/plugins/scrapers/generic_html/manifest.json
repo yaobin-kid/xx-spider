@@ -1,0 +1,19 @@
+{
+  "id": "generic_html",
+  "name": "通用HTML规则采集插件",
+  "version": "1.0.0",
+  "domains": ["*"],
+  "requiresProxy": true,
+  "requiresCfBypass": true,
+  "defaultEnabled": false,
+  "defaultConfig": {
+    "listUrlTemplate": "https://example.com/list?page={page}",
+    "searchUrlTemplate": "https://example.com/search?q={keyword}&page={page}",
+    "itemSelector": ".movie-card",
+    "titleSelector": ".title",
+    "linkSelector": "a",
+    "coverSelector": "img",
+    "tagSelector": ".tag",
+    "magnetSelector": "a[href^='magnet:']"
+  }
+}

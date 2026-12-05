@@ -1,0 +1,96 @@
+import Foundation
+
+struct UserInfo: Codable {
+    let id: Int
+    let username: String
+    let role: String
+}
+
+struct LoginResponse: Codable {
+    let token: String
+    let expiresAt: String
+    let user: UserInfo
+}
+
+struct SourceItem: Codable, Identifiable {
+    let id: String
+    let name: String
+}
+
+struct SourcesResponse: Codable {
+    let items: [SourceItem]
+}
+
+struct MagnetItem: Codable, Identifiable {
+    let id: Int
+    let movieId: Int
+    let infoHash: String
+    let magnetUri: String
+    let fileName: String
+    let sizeText: String
+    let sizeBytes: Int
+    let pushedCount: Int
+}
+
+struct MovieSummary: Codable, Identifiable {
+    let id: Int
+    let sourceId: String
+    let externalId: String
+    let title: String
+    let detailUrl: String
+    let coverUrl: String
+    let hasLocalCover: Bool
+    let hasLocalDetail: Bool
+    let tags: [String]
+    let downloadStatus: String
+    let magnetCount: Int
+}
+
+struct MovieListResponse: Codable {
+    let items: [MovieSummary]
+    let total: Int
+    let page: Int
+    let size: Int
+}
+
+struct MovieDetail: Codable {
+    let id: Int
+    let sourceId: String
+    let externalId: String
+    let title: String
+    let detailUrl: String
+    let hasLocalCover: Bool
+    let hasLocalDetail: Bool
+    let tags: [String]
+    let downloadStatus: String
+    let magnets: [MagnetItem]
+}
+
+struct DownloadTask: Codable, Identifiable {
+    let id: String
+    let movieId: Int
+    let movieTitle: String
+    let infoHash: String
+    let downloaderId: String
+    let status: String
+    let message: String
+    let updatedAt: String
+}
+
+struct DownloadHistoryResponse: Codable {
+    let items: [DownloadTask]
+    let total: Int
+}
+
+func statusDisplayName(_ status: String) -> String {
+    switch status {
+    case "not_downloaded": return "未下载"
+    case "pushing": return "推送中"
+    case "queued": return "已入队"
+    case "downloading": return "下载中"
+    case "completed": return "已完成"
+    case "duplicate": return "重复"
+    case "failed": return "失败"
+    default: return status
+    }
+}

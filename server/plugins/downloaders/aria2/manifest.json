@@ -1,0 +1,15 @@
+{
+  "id": "aria2",
+  "name": "Aria2 JSON-RPC 下载器",
+  "version": "1.0.0",
+  "defaultEnabled": false,
+  "defaultConfig": {
+    "endpoint": "http://127.0.0.1:6800/jsonrpc",
+    "username": "",
+    "password": "",
+    "extra": {
+      "rpcSecret": "",
+      "timeoutSec": 15
+    }
+  }
+}

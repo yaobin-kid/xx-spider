@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+server/.venv/
+data/
+web/node_modules/
+web/dist/
+clients/android/.gradle/
+clients/android/app/build/
+clients/android/local.properties
+clients/ios/*.xcodeproj/
+.DS_Store
+.env
+.env.*
+!.env.example
+

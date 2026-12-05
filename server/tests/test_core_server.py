@@ -1,0 +1,303 @@
+"""End-to-end tests for AVSpider Core Server, storage, auth, proxy/CF, and plugins."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from server.app.config import Settings
+from server.app.main import create_app
+
+
+@pytest.fixture()
+def test_client(tmp_path: Path) -> TestClient:
+    data_dir = tmp_path / "data"
+    settings = Settings(
+        repo_root=REPO_ROOT,
+        data_dir=data_dir,
+        db_path=data_dir / "db" / "test.db",
+        covers_dir=data_dir / "covers",
+        details_dir=data_dir / "details",
+        plugins_dir=REPO_ROOT / "server" / "plugins",
+        web_dist_dir=REPO_ROOT / "web" / "dist",
+        secret_key="test-secret-key-for-avspider-suite",
+        token_ttl_seconds=3600,
+        default_admin_user="admin",
+        default_admin_password="test-password-123",
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        yield client
+
+
+def _login_headers(client: TestClient, username: str = "admin", password: str = "test-password-123") -> dict[str, str]:
+    resp = client.post("/api/auth/login", json={"username": username, "password": password})
+    assert resp.status_code == 200
+    token = resp.json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_auth_gate_hashing_and_logout_revocation(test_client: TestClient) -> None:
+    # All business endpoints must reject unauthenticated requests with 401
+    for method, path in (
+        ("GET", "/api/movies"),
+        ("GET", "/api/movies/1"),
+        ("GET", "/api/movies/1/cover"),
+        ("GET", "/api/movies/1/detail-page"),
+        ("GET", "/api/downloads/history"),
+        ("GET", "/api/settings/network"),
+        ("GET", "/api/plugins"),
+    ):
+        res = test_client.request(method, path)
+        assert res.status_code == 401
+
+    # Wrong password returns 401
+    bad = test_client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+    assert bad.status_code == 401
+
+    # Stored password must be PBKDF2 hashed, never plaintext
+    db = test_client.app.state.container.db
+    with db.session() as conn:
+        row = conn.execute("SELECT password_hash FROM users WHERE username = 'admin'").fetchone()
+        assert row is not None
+        assert row["password_hash"].startswith("pbkdf2_sha256$")
+        assert "test-password-123" not in row["password_hash"]
+
+    headers = _login_headers(test_client)
+    me = test_client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["username"] == "admin"
+
+    # Logout revokes the token immediately
+    out = test_client.post("/api/auth/logout", headers=headers)
+    assert out.status_code == 200
+    after_logout = test_client.get("/api/movies", headers=headers)
+    assert after_logout.status_code == 401
+
+
+def test_network_and_plugin_secrets_never_sent_to_clients(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+
+    update_payload = {
+        "proxyUrl": "socks5://alice:supersecret@127.0.0.1:7890",
+        "timeoutMs": 15000,
+        "cfBypass": {
+            "enabled": True,
+            "solverUrl": "http://127.0.0.1:8191/v1",
+            "cookies": {"cf_clearance": "real_cf_token_value"},
+            "userAgent": "CustomUA/1.0",
+            "retries": 3,
+        },
+        "siteProxies": {"site_example": "http://proxy_user:proxy_pass@10.0.0.2:8888"},
+        "defaultDownloaderId": "mock_downloader",
+        "defaultSavePath": "/nas/media",
+    }
+    put_res = test_client.put("/api/settings/network", json=update_payload, headers=headers)
+    assert put_res.status_code == 200
+
+    get_res = test_client.get("/api/settings/network", headers=headers)
+    assert get_res.status_code == 200
+    body_text = json.dumps(get_res.json())
+    assert "supersecret" not in body_text
+    assert "real_cf_token_value" not in body_text
+    assert "proxy_pass" not in body_text
+    assert get_res.json()["proxyUrlConfigured"] is True
+    assert get_res.json()["cfBypass"]["cookiesConfigured"] is True
+
+    # Re-saving masked values preserves stored server secrets
+    resave = test_client.put("/api/settings/network", json=get_res.json(), headers=headers)
+    assert resave.status_code == 200
+    raw = test_client.app.state.container.network.get_raw_settings()
+    assert raw["proxyUrl"] == "socks5://alice:supersecret@127.0.0.1:7890"
+    assert raw["cfBypass"]["cookies"]["cf_clearance"] == "real_cf_token_value"
+    assert raw["siteProxies"]["site_example"] == "http://proxy_user:proxy_pass@10.0.0.2:8888"
+
+    # Web SPA & health endpoints serve cleanly
+    health = test_client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+    spa = test_client.get("/")
+    assert spa.status_code == 200
+    assert "AVSpider" in spa.text
+
+    # Downloader plugin credentials must also be redacted in API responses
+    qb_put = test_client.put(
+        "/api/plugins/downloader/qbittorrent",
+        json={"enabled": True, "config": {"endpoint": "http://127.0.0.1:8080", "username": "admin", "password": "qb-secret-password"}},
+        headers=headers,
+    )
+    assert qb_put.status_code == 200
+    assert "qb-secret-password" not in json.dumps(qb_put.json())
+
+
+def test_scrape_persistence_cover_detail_and_download_dedup(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+
+    # 1. Run built-in example scraper
+    scrape_res = test_client.post(
+        "/api/scrape/run",
+        json={"sourceId": "site_example", "action": "list", "page": 1, "fetchDetails": True},
+        headers=headers,
+    )
+    assert scrape_res.status_code == 200
+    assert scrape_res.json()["savedCount"] == 3
+
+    # Re-run scrape -> incremental upsert should not create duplicate movies
+    scrape_again = test_client.post(
+        "/api/scrape/run",
+        json={"sourceId": "site_example", "action": "list", "page": 1, "fetchDetails": True},
+        headers=headers,
+    )
+    assert scrape_again.status_code == 200
+
+    # 2. Query movie list & search
+    list_res = test_client.get("/api/movies?sourceId=site_example", headers=headers)
+    assert list_res.status_code == 200
+    assert list_res.json()["total"] == 3
+
+    search_res = test_client.get("/api/movies?keyword=EX-2026-001", headers=headers)
+    assert search_res.status_code == 200
+    assert search_res.json()["total"] == 1
+    movie_id = search_res.json()["items"][0]["id"]
+
+    # 3. Verify detail, local cover image, and local detail HTML snapshot
+    detail_res = test_client.get(f"/api/movies/{movie_id}", headers=headers)
+    assert detail_res.status_code == 200
+    detail = detail_res.json()
+    assert detail["hasLocalCover"] is True
+    assert detail["hasLocalDetail"] is True
+    assert len(detail["magnets"]) == 2
+
+    cover_res = test_client.get(f"/api/movies/{movie_id}/cover", headers=headers)
+    assert cover_res.status_code == 200
+    assert cover_res.headers["content-type"].startswith("image/png")
+    assert cover_res.content[:4] == b"\x89PNG"
+
+    page_res = test_client.get(f"/api/movies/{movie_id}/detail-page", headers=headers)
+    assert page_res.status_code == 200
+    assert "EX-2026-001" in page_res.text
+
+    # 4. One-click download push & duplicate prevention
+    push1 = test_client.post("/api/downloads/push", json={"movieId": movie_id}, headers=headers)
+    assert push1.status_code == 200
+    assert push1.json()["status"] == "queued"
+
+    push2 = test_client.post("/api/downloads/push", json={"movieId": movie_id}, headers=headers)
+    assert push2.status_code == 200
+    assert push2.json()["status"] == "duplicate"
+
+    hist = test_client.get("/api/downloads/history", headers=headers)
+    assert hist.status_code == 200
+    assert hist.json()["total"] == 2
+
+    # 5. Browser ingest endpoint
+    ingest = test_client.post(
+        "/api/movies/ingest",
+        json={
+            "externalId": "WEB-999",
+            "title": "浏览器推送测试影片",
+            "detailUrl": "https://example.com/web-999",
+            "detailHtml": "<html><body><h1>WEB-999</h1></body></html>",
+            "tags": ["浏览器推送"],
+            "magnets": [
+                {
+                    "uri": "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "name": "WEB-999.mp4",
+                    "sizeText": "1.5 GB",
+                    "sizeBytes": 1610612736,
+                }
+            ],
+        },
+        headers=headers,
+    )
+    assert ingest.status_code == 200
+    ingested_id = ingest.json()["movieId"]
+    ingested_html = test_client.get(f"/api/movies/{ingested_id}/detail-page", headers=headers)
+    assert ingested_html.status_code == 200
+    assert "WEB-999" in ingested_html.text
+
+
+@pytest.mark.anyio
+async def test_qbittorrent_and_aria2_plugins_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    def load_plugin(path: Path) -> Any:
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    qb_mod = load_plugin(REPO_ROOT / "server" / "plugins" / "downloaders" / "qbittorrent" / "plugin.py")
+    aria2_mod = load_plugin(REPO_ROOT / "server" / "plugins" / "downloaders" / "aria2" / "plugin.py")
+
+    qb_state = {"torrents": []}
+
+    def qb_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/auth/login":
+            return httpx.Response(200, text="Ok.")
+        if request.url.path == "/api/v2/torrents/info":
+            return httpx.Response(200, json=qb_state["torrents"])
+        if request.url.path == "/api/v2/torrents/add":
+            qb_state["torrents"].append({"hash": "0123456789abcdef0123456789abcdef01234567"})
+            return httpx.Response(200, text="Ok.")
+        return httpx.Response(404)
+
+    orig_async_client = httpx.AsyncClient
+
+    def mocked_qb_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(qb_handler)
+        return orig_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(qb_mod.httpx, "AsyncClient", mocked_qb_client)
+
+    payload = {
+        "taskId": "task_1",
+        "title": "Test",
+        "magnet": "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567",
+        "savePath": "/downloads/media",
+        "config": {"endpoint": "http://qb.local:8080", "username": "admin", "password": "pw", "extra": {}},
+    }
+    res1 = await qb_mod.run(payload)
+    assert res1["status"] == "queued"
+    res2 = await qb_mod.run(payload)
+    assert res2["status"] == "duplicate"
+
+    aria_state = {"active": []}
+
+    def aria_handler(request: httpx.Request) -> httpx.Response:
+        req_json = json.loads(request.content.decode("utf-8"))
+        method = req_json["method"]
+        if method == "aria2.tellActive":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": req_json["id"], "result": aria_state["active"]})
+        if method == "aria2.tellWaiting":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": req_json["id"], "result": []})
+        if method == "aria2.addUri":
+            aria_state["active"].append({"gid": "gid_1", "infoHash": "0123456789abcdef0123456789abcdef01234567"})
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": req_json["id"], "result": "gid_1"})
+        return httpx.Response(404)
+
+    def mocked_aria_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(aria_handler)
+        return orig_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(aria2_mod.httpx, "AsyncClient", mocked_aria_client)
+
+    aria_payload = {
+        **payload,
+        "config": {"endpoint": "http://aria2.local:6800/jsonrpc", "extra": {"rpcSecret": "sec"}},
+    }
+    a1 = await aria2_mod.run(aria_payload)
+    assert a1["status"] == "queued"
+    a2 = await aria2_mod.run(aria_payload)
+    assert a2["status"] == "duplicate"

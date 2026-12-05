@@ -1,0 +1,110 @@
+"""Movie query, local cover/detail-page serving, and browser ingest endpoints."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import HTMLResponse
+
+from ..deps import AppContainer, get_container, get_current_user
+from ..models import (
+    DownloadPushRequest,
+    IngestMovieRequest,
+    MovieDetailOut,
+    MovieListResponse,
+    UserInfo,
+)
+
+router = APIRouter(prefix="/api", tags=["movies"])
+
+
+@router.get("/sources")
+def list_sources(
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, list[dict[str, str]]]:
+    return {"items": container.movies.list_sources()}
+
+
+@router.get("/movies", response_model=MovieListResponse)
+def list_movies(
+    sourceId: str | None = Query(default=None),
+    keyword: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    size: int = Query(default=24, ge=1, le=100),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> MovieListResponse:
+    return container.movies.list_movies(
+        source_id=sourceId,
+        keyword=keyword,
+        status=status_filter,
+        page=page,
+        size=size,
+    )
+
+
+@router.get("/movies/{movie_id}", response_model=MovieDetailOut)
+def get_movie(
+    movie_id: int,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> MovieDetailOut:
+    movie = container.movies.get_movie_detail(movie_id)
+    if not movie:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="影片不存在")
+    return movie
+
+
+@router.get("/movies/{movie_id}/cover")
+async def get_movie_cover(
+    movie_id: int,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> Response:
+    try:
+        result = await container.movies.get_or_fetch_cover(movie_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"封面拉取失败: {exc}",
+        ) from exc
+    if not result:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到封面")
+    raw_bytes, ctype = result
+    return Response(
+        content=raw_bytes,
+        media_type=ctype,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@router.get("/movies/{movie_id}/detail-page")
+async def get_movie_detail_page(
+    movie_id: int,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> HTMLResponse:
+    try:
+        html = await container.movies.get_or_fetch_detail_page(movie_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"详情页拉取失败: {exc}",
+        ) from exc
+    if html is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到本地详情页快照")
+    return HTMLResponse(content=html)
+
+
+@router.post("/movies/ingest")
+async def ingest_movie(
+    payload: IngestMovieRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, object]:
+    movie_id = await container.movies.ingest_external_movie(payload)
+    task = None
+    if payload.pushDownload and payload.magnets:
+        task = await container.downloads.push_download(DownloadPushRequest(movieId=movie_id))
+    return {"movieId": movie_id, "task": task.model_dump() if task else None}

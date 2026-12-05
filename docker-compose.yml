@@ -1,0 +1,23 @@
+services:
+  avspider:
+    build: .
+    container_name: avspider-server
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      AVSPIDER_ADMIN_USER: admin
+      AVSPIDER_ADMIN_PASSWORD: change_me_please
+      AVSPIDER_TOKEN_TTL_HOURS: 168
+    volumes:
+      - ./data:/app/data
+
+  # 可选：Cloudflare 过墙求解服务（按需启用）
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: avspider-flaresolverr
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: info
+    ports:
+      - "8191:8191"

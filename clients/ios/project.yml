@@ -1,0 +1,18 @@
+name: AVSpider
+options:
+  bundleIdPrefix: com.avspider
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  AVSpider:
+    type: application
+    platform: iOS
+    sources:
+      - path: AVSpider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.avspider.ios
+        INFOPLIST_FILE: AVSpider/Info.plist
+        SWIFT_VERSION: "5.9"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "1"

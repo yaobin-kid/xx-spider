@@ -1,0 +1,12 @@
+{
+  "id": "site_example",
+  "name": "示例采集站点",
+  "version": "1.0.0",
+  "domains": ["example.com"],
+  "requiresProxy": true,
+  "requiresCfBypass": false,
+  "defaultEnabled": true,
+  "defaultConfig": {
+    "baseUrl": "https://example.com"
+  }
+}
