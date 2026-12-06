@@ -382,11 +382,11 @@ async def test_proxy_flaresolverr_diagnostics_scheduler_and_xunlei_plugin(
     r2 = await xl_mod.run(xl_payload)
     assert r2["status"] == "duplicate"
 
-    # Test daily scheduler triggers once for today when time <= current time
+    # Test daily scheduler triggers once when current time falls in the schedule window
     app.state.container.network.update_settings(
         {
             "autoScrapeEnabled": True,
-            "autoScrapeTime": "00:00",
+            "autoScrapeTime": datetime.now().strftime("%H:%M"),
             "autoScrapeSourceId": "site_example",
             "autoScrapePages": 1,
         }

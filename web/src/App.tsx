@@ -120,10 +120,12 @@ export function App() {
     const targetSource = sourceFilter || sources[0]?.id || "javdb";
     setScraping(true);
     try {
-      const res = await runScrape({ sourceId: targetSource, keyword, skipExisting: true });
+      const res = await runScrape({ sourceId: targetSource, keyword, pages: 1, skipExisting: true });
       await refreshMovies();
+      const failed = res.detailFailedCount ?? 0;
       showToast(
-        `采集完成：新增 ${res.savedCount} 部，跳过已入库 ${res.skippedCount ?? 0} 部`
+        `采集完成：新增 ${res.savedCount} 部，跳过已入库 ${res.skippedCount ?? 0} 部` +
+          (failed > 0 ? `，${failed} 部详情抓取失败（可稍后重试）` : "")
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "采集失败");

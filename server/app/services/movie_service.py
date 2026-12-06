@@ -64,6 +64,7 @@ class MovieService:
         self.storage = storage
         self.network = network
         self.plugins = plugins
+        self._scraping = False
 
     def _row_to_summary(
         self,
@@ -483,7 +484,17 @@ class MovieService:
             )
         return html
 
-    async def run_scrape(
+    async def run_scrape(self, **kwargs: Any) -> dict[str, Any]:
+        """Run a scraper with a global guard preventing overlapping scrape jobs."""
+        if self._scraping:
+            raise RuntimeError("已有采集任务正在执行，请稍后再试")
+        self._scraping = True
+        try:
+            return await self._run_scrape_impl(**kwargs)
+        finally:
+            self._scraping = False
+
+    async def _run_scrape_impl(
         self,
         *,
         source_id: str,
@@ -518,13 +529,15 @@ class MovieService:
 
         saved_ids: list[int] = []
         skipped_count = 0
+        detail_failures = 0
         errors: list[str] = []
-        sem = asyncio.Semaphore(4)
+        # JavDB 详情页对并发非常敏感，串行 + 轻微间隔可避免 429/重定向风暴
+        sem = asyncio.Semaphore(1)
         last_page = page
         last_has_more = False
 
         async def _process_item(item: dict[str, Any]) -> None:
-            nonlocal skipped_count
+            nonlocal skipped_count, detail_failures
             async with sem:
                 try:
                     ext_id = str(item.get("externalId") or "").strip()
@@ -544,6 +557,7 @@ class MovieService:
                         and (not item.get("magnets") or not item.get("actors"))
                     ):
                         try:
+                            await asyncio.sleep(0.3)
                             detail_res = await self.plugins.execute_scraper(
                                 source_id,
                                 {
@@ -559,6 +573,7 @@ class MovieService:
                             if detail_items:
                                 item = {**item, **detail_items[0]}
                         except Exception as detail_exc:
+                            detail_failures += 1
                             logger.warning("详情补抓失败 %s/%s: %s", source_id, ext_id, detail_exc)
 
                     movie_id = await self.save_scraped_item(source_id, item)
@@ -591,6 +606,7 @@ class MovieService:
             "hasMore": last_has_more,
             "savedCount": len(saved_ids),
             "skippedCount": skipped_count,
+            "detailFailedCount": detail_failures,
             "savedMovieIds": saved_ids,
             "errors": errors,
         }

@@ -109,10 +109,12 @@ class NetworkService:
         raw = self.get_raw_settings()
         cf = raw.get("cfBypass") or {}
         proxy_url = self.resolve_proxy_for_source(source_id) if requires_proxy else ""
+        solver_url = str(cf.get("solverUrl", "")).strip()
         return {
             "proxyUrl": proxy_url,
             "cfBypass": {
-                "enabled": bool(cf.get("enabled", False) or requires_cf_bypass),
+                # 只要配置了 FlareSolverr 地址就启用，避免“已配置却未参与过墙”
+                "enabled": bool(cf.get("enabled", False) or requires_cf_bypass or solver_url),
                 "solverUrl": str(cf.get("solverUrl", "")),
                 "cookies": dict(cf.get("cookies") or {}),
                 "userAgent": str(cf.get("userAgent", "")),
@@ -210,8 +212,7 @@ class NetworkService:
                     resp = await client.get(url)
                     if (
                         _is_cf_challenge(resp.status_code, resp.text[:2000])
-                        and cf.get("enabled")
-                        and cf.get("solverUrl")
+                        and str(cf.get("solverUrl") or "").strip()
                     ):
                         _, new_cookies, new_ua = await self.solve_with_flaresolverr(
                             referer or url,
@@ -264,7 +265,7 @@ class NetworkService:
                 async with httpx.AsyncClient(**client_kwargs) as client:
                     resp = await client.get(url)
                     if _is_cf_challenge(resp.status_code, resp.text):
-                        if cf.get("enabled") and cf.get("solverUrl"):
+                        if str(cf.get("solverUrl") or "").strip():
                             html, _, _ = await self.solve_with_flaresolverr(
                                 url,
                                 solver_url=str(cf["solverUrl"]),

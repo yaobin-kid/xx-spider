@@ -7,6 +7,7 @@ all magnet links, and original detail URL without storing redundant detail HTML 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -104,7 +105,8 @@ async def _fetch_html(url: str, cfg: dict[str, Any], context: dict[str, Any]) ->
     }
 
     last_exc: Exception | None = None
-    for _ in range(retries):
+    attempts = max(retries, 3)
+    for attempt in range(attempts):
         try:
             client_kwargs: dict[str, Any] = {
                 "timeout": timeout_sec,
@@ -117,11 +119,18 @@ async def _fetch_html(url: str, cfg: dict[str, Any], context: dict[str, Any]) ->
             async with httpx.AsyncClient(**client_kwargs) as client:
                 resp = await client.get(url)
                 body = resp.text
+                # JavDB 详情页并发稍高就会返回 429，按 Retry-After 或指数退避重试
+                if resp.status_code == 429:
+                    last_exc = RuntimeError("HTTP 429 Too Many Requests")
+                    if attempt < attempts - 1:
+                        retry_after = str(resp.headers.get("retry-after") or "").strip()
+                        wait = float(retry_after) if retry_after.isdigit() else min(2.0 * (attempt + 1), 8.0)
+                        await asyncio.sleep(wait)
+                    continue
                 if (
                     resp.status_code in (403, 503)
                     and any(marker in body.lower() for marker in CF_MARKERS)
-                    and cf.get("enabled")
-                    and cf.get("solverUrl")
+                    and str(cf.get("solverUrl") or "").strip()
                 ):
                     solver_payload: dict[str, Any] = {
                         "cmd": "request.get",
@@ -139,9 +148,18 @@ async def _fetch_html(url: str, cfg: dict[str, Any], context: dict[str, Any]) ->
                             for c in sol.get("cookies") or []:
                                 if isinstance(c, dict) and c.get("name"):
                                     cookies[str(c["name"])] = str(c.get("value", ""))
+                            # 复用本次过墙得到的 Cookie/UA，避免后续页面重复求解
+                            cf["cookies"] = dict(cookies)
+                            if sol.get("userAgent"):
+                                cf["userAgent"] = str(sol["userAgent"])
+                            context["cfBypass"] = cf
                             return str(sol.get("response") or "")
                 resp.raise_for_status()
                 return body
+        except httpx.TooManyRedirects:
+            # JavDB 在 Cookie 失效/触发风控时会重定向到 /login 并形成循环
+            last_exc = RuntimeError("JavDB 登录状态失效或触发风控（重定向到登录页），请更新插件 Cookie 后重试")
+            break
         except Exception as exc:
             last_exc = exc
     raise RuntimeError(f"JavDB 请求失败 ({url}): {last_exc}")

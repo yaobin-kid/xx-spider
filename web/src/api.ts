@@ -203,7 +203,12 @@ export function runScrape(payload: {
   page?: number;
   pages?: number;
   skipExisting?: boolean;
-}): Promise<{ savedCount: number; skippedCount?: number; errors: string[] }> {
+}): Promise<{
+  savedCount: number;
+  skippedCount?: number;
+  detailFailedCount?: number;
+  errors: string[];
+}> {
   return request("/api/scrape/run", {
     method: "POST",
     body: JSON.stringify({

@@ -302,3 +302,54 @@ async def test_qbittorrent_and_aria2_plugins_protocol(monkeypatch: pytest.Monkey
     assert a1["status"] == "queued"
     a2 = await aria2_mod.run(aria_payload)
     assert a2["status"] == "duplicate"
+
+
+@pytest.mark.anyio
+async def test_xunlei_nas_plugin_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    def load_plugin(path: Path) -> Any:
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    xl_mod = load_plugin(REPO_ROOT / "server" / "plugins" / "downloaders" / "xunlei_nas" / "plugin.py")
+    magnet = "magnet:?xt=urn:btih:BA758E5D8C7A20C85AE8BDE72DA81A16C77A931E"
+    state: dict[str, list[dict[str, Any]]] = {"jobs": []}
+
+    def xl_handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("X-API-Key") == "tk_test_key"
+        if request.method == "GET" and request.url.path == "/api/v1/downloads":
+            return httpx.Response(200, json={"ok": True, "data": state["jobs"]})
+        if request.method == "POST" and request.url.path == "/api/v1/downloads":
+            body = json.loads(request.content.decode("utf-8"))
+            # 规范要求仅提交 source 字段，且 source 为磁力链接
+            assert body == {"source": magnet}
+            job = {"id": "j_test_1", "infohash": "ba758e5d8c7a20c85ae8bde72da81a16c77a931e", "status": "running"}
+            state["jobs"].append(job)
+            return httpx.Response(200, json={"ok": True, "data": job})
+        return httpx.Response(404)
+
+    orig_async_client = httpx.AsyncClient
+
+    def mocked_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(xl_handler)
+        return orig_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(xl_mod.httpx, "AsyncClient", mocked_client)
+
+    payload = {
+        "taskId": "task_xl_1",
+        "title": "Test",
+        "magnet": magnet,
+        "config": {"endpoint": "http://xl.local", "apiKey": "tk_test_key", "timeoutSec": 15},
+    }
+    res1 = await xl_mod.run(payload)
+    assert res1["success"] is True
+    assert res1["externalTaskId"] == "j_test_1"
+    assert res1["status"] == "downloading"
+
+    res2 = await xl_mod.run(payload)
+    assert res2["status"] == "duplicate"

@@ -108,6 +108,7 @@ struct DownloadHistoryResponse: Codable {
 struct ScrapeRunResponse: Codable {
     let savedCount: Int
     let skippedCount: Int?
+    let detailFailedCount: Int?
 }
 
 func statusDisplayName(_ status: String) -> String {

@@ -578,7 +578,9 @@ struct MovieFeedView: View {
         let targetSource = selectedSource ?? sources.first?.id ?? "javdb"
         do {
             let res = try await api.runScrape(sourceId: targetSource)
-            showToast("采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部")
+            let failed = res.detailFailedCount ?? 0
+            let extra = failed > 0 ? "，\(failed) 部详情抓取失败" : ""
+            showToast("采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部\(extra)")
             await reload(reset: true)
         } catch {
             showToast(error.localizedDescription)

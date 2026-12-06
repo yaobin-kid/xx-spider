@@ -141,6 +141,7 @@ final class APIClient: ObservableObject {
             "sourceId": sourceId,
             "action": "list",
             "page": 1,
+            "pages": 1,
             "skipExisting": true,
             "fetchDetails": true
         ])

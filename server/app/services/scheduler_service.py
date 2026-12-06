@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .movie_service import MovieService
 from .network_service import NetworkService
 
 logger = logging.getLogger(__name__)
+
+# 仅在计划时间后的宽限窗口内触发，避免容器在任意时间启动时立刻重跑一次全量采集
+SCHEDULE_GRACE = timedelta(minutes=10)
 
 
 class ScrapeScheduler:
@@ -71,6 +74,14 @@ class ScrapeScheduler:
                 pass
 
         if now_hhmm < target_hhmm:
+            return False
+
+        try:
+            target_dt = datetime.strptime(f"{today_str} {target_hhmm}", "%Y-%m-%d %H:%M")
+        except ValueError:
+            return False
+        if now_local - target_dt > SCHEDULE_GRACE:
+            # 已错过今天的计划窗口，等待明天的计划时间，避免启动即触发重采集
             return False
 
         source_id = str(raw.get("autoScrapeSourceId") or "javdb").strip()
