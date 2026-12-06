@@ -38,6 +38,7 @@ class MagnetOut(BaseModel):
     sizeBytes: int
     pushedCount: int
     lastPushedAt: str | None = None
+    isRecommended: bool = False
 
 
 class MovieSummaryOut(BaseModel):
@@ -45,10 +46,21 @@ class MovieSummaryOut(BaseModel):
     sourceId: str
     externalId: str
     title: str
+    code: str = ""
+    releaseDate: str = ""
+    duration: str = ""
+    studio: str = ""
+    rating: str = ""
+    ratingScore: float = 0.0
+    actors: list[str] = Field(default_factory=list)
     detailUrl: str
     coverUrl: str
     hasLocalCover: bool
     hasLocalDetail: bool
+    hasMagnet: bool = False
+    bestMagnetId: int | None = None
+    isViewed: bool = False
+    viewedAt: str | None = None
     tags: list[str]
     downloadStatus: str
     magnetCount: int = 0
@@ -67,6 +79,10 @@ class MovieListResponse(BaseModel):
     total: int
     page: int
     size: int
+
+
+class MarkViewedRequest(BaseModel):
+    viewed: bool = True
 
 
 class DownloadPushRequest(BaseModel):
@@ -117,6 +133,18 @@ class NetworkSettingsPayload(BaseModel):
     siteProxies: dict[str, str] = Field(default_factory=dict)
     defaultDownloaderId: str = "mock_downloader"
     defaultSavePath: str = "/downloads/media"
+    autoScrapeEnabled: bool = True
+    autoScrapeTime: str = "03:00"
+    autoScrapeSourceId: str = "javdb"
+    autoScrapePages: int = 5
+    lastAutoScrapeAt: str = ""
+    lastAutoScrapeMessage: str = ""
+
+
+class NetworkTestRequest(BaseModel):
+    proxyUrl: str | None = None
+    solverUrl: str | None = None
+    testUrl: str = "https://www.gstatic.com/generate_204"
 
 
 class PluginUpdatePayload(BaseModel):
@@ -130,8 +158,10 @@ class ScrapeRunRequest(BaseModel):
     category: str = "latest"
     keyword: str = ""
     page: int = 1
+    pages: int | None = None
     externalId: str = ""
     fetchDetails: bool = True
+    skipExisting: bool = True
 
 
 class IngestMagnetItem(BaseModel):
@@ -145,6 +175,13 @@ class IngestMovieRequest(BaseModel):
     sourceId: str = "browser_ingest"
     externalId: str
     title: str
+    code: str = ""
+    releaseDate: str = ""
+    duration: str = ""
+    studio: str = ""
+    rating: str = ""
+    ratingScore: float = 0.0
+    actors: list[str] = Field(default_factory=list)
     detailUrl: str = ""
     detailHtml: str = ""
     coverUrl: str = ""

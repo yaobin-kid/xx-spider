@@ -34,6 +34,7 @@ def test_client(tmp_path: Path) -> TestClient:
         token_ttl_seconds=3600,
         default_admin_user="admin",
         default_admin_password="test-password-123",
+        enable_scheduler=False,
     )
     app = create_app(settings)
     with TestClient(app) as client:

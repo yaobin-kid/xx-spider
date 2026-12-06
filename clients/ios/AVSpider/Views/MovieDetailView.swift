@@ -1,137 +1,442 @@
 import SwiftUI
 import UIKit
-import WebKit
 
-struct OfflineHTMLWebView: UIViewRepresentable {
-    let html: String
+/// Native iOS 16+ wrapping tag layout for actors and category tags.
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
 
-    func makeUIView(context: Context) -> WKWebView {
-        WKWebView()
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var curX: CGFloat = 0
+        var curY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if curX + size.width > maxWidth, curX > 0 {
+                curX = 0
+                curY += rowHeight + spacing
+                rowHeight = 0
+            }
+            curX += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth, height: curY + rowHeight)
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        webView.loadHTMLString(html, baseURL: nil)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var curX = bounds.minX
+        var curY = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if curX + size.width > bounds.maxX, curX > bounds.minX {
+                curX = bounds.minX
+                curY += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: curX, y: curY), proposal: .unspecified)
+            curX += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 
 struct MovieDetailView: View {
     @EnvironmentObject var api: APIClient
     let movieId: Int
+    var onUpdated: (() -> Void)? = nil
 
     @State private var detail: MovieDetail?
-    @State private var detailHtml: String?
-    @State private var showSnapshot = false
+    @State private var coverImage: UIImage?
+    @State private var pushingMagnetId: Int?
+    @State private var pushingBest = false
     @State private var feedbackMessage: String?
 
     var body: some View {
-        ScrollView {
+        ZStack(alignment: .top) {
+            Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
+
             if let detail {
-                VStack(alignment: .leading, spacing: 14) {
-                    AuthCoverView(movieId: movieId)
-                        .frame(height: 280)
-                        .cornerRadius(12)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        heroHeader(detail: detail)
 
-                    Text(detail.title)
-                        .font(.title3.weight(.bold))
+                        VStack(alignment: .leading, spacing: 16) {
+                            titleAndBadges(detail: detail)
+                            metadataGrid(detail: detail)
 
-                    Text("来源: \(detail.sourceId) · ID: \(detail.externalId) · 状态: \(statusDisplayName(detail.downloadStatus))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    if let feedbackMessage {
-                        Text(feedbackMessage)
-                            .font(.footnote)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.blue.opacity(0.15))
-                            .cornerRadius(8)
-                    }
-
-                    HStack {
-                        Button("一键推送最优磁力") {
-                            Task { await push(magnetId: nil) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(detail.magnets.isEmpty)
-
-                        Button(showSnapshot ? "收起详情页快照" : "查看本地详情快照") {
-                            Task { await toggleSnapshot() }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-
-                    if showSnapshot, let detailHtml {
-                        OfflineHTMLWebView(html: detailHtml)
-                            .frame(height: 360)
-                            .cornerRadius(10)
-                    }
-
-                    Text("磁力链接 (\(detail.magnets.count))")
-                        .font(.headline)
-
-                    ForEach(detail.magnets) { magnet in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(magnet.fileName.isEmpty ? magnet.infoHash : magnet.fileName)
-                                    .font(.subheadline.weight(.medium))
-                                Text("\(magnet.sizeText) · 已推送 \(magnet.pushedCount) 次")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(magnet.magnetUri)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                                    .foregroundStyle(.secondary)
+                            if !detail.actors.isEmpty {
+                                sectionBlock(title: "演员") {
+                                    FlowLayout(spacing: 8) {
+                                        ForEach(detail.actors, id: \.self) { actor in
+                                            Text(actor)
+                                                .font(.caption.weight(.medium))
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 6)
+                                                .background(Color.purple.opacity(0.22))
+                                                .foregroundStyle(Color(red: 0.82, green: 0.74, blue: 1.0))
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                }
                             }
-                            Spacer()
-                            Button("推送") {
-                                Task { await push(magnetId: magnet.id) }
+
+                            if !detail.tags.isEmpty {
+                                sectionBlock(title: "类别") {
+                                    FlowLayout(spacing: 8) {
+                                        ForEach(detail.tags, id: \.self) { tag in
+                                            Text(tag)
+                                                .font(.caption)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 5)
+                                                .background(Color.white.opacity(0.08))
+                                                .foregroundStyle(.secondary)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                }
                             }
-                            .buttonStyle(.bordered)
+
+                            actionButtons(detail: detail)
+                            magnetsSection(detail: detail)
                         }
-                        .padding(10)
-                        .background(Color(.secondarySystemBackground))
-                        .cornerRadius(10)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 36)
                     }
                 }
-                .padding()
             } else {
                 ProgressView("加载影片详情...")
-                    .padding(.top, 60)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if let feedbackMessage {
+                Text(feedbackMessage)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.blue.opacity(0.95))
+                    .clipShape(Capsule())
+                    .shadow(radius: 8)
+                    .padding(.top, 8)
             }
         }
-        .navigationTitle("影片详情")
+        .navigationTitle(detail?.code.isEmpty == false ? detail!.code : "影片详情")
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetail() }
     }
 
+    private func heroHeader(detail: MovieDetail) -> some View {
+        ZStack(alignment: .bottom) {
+            Group {
+                if let coverImage {
+                    Image(uiImage: coverImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: 280)
+                        .clipped()
+                        .blur(radius: 22)
+                        .overlay(Color.black.opacity(0.45))
+                } else {
+                    Color(white: 0.1).frame(height: 280)
+                }
+            }
+            .overlay(
+                LinearGradient(
+                    colors: [.clear, Color(red: 0.04, green: 0.05, blue: 0.08)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+
+            Group {
+                if let coverImage {
+                    Image(uiImage: coverImage)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    ZStack {
+                        Color(white: 0.14)
+                        Image(systemName: "film").font(.largeTitle).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(height: 230)
+            .cornerRadius(14)
+            .shadow(color: .black.opacity(0.6), radius: 16, y: 8)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private func titleAndBadges(detail: MovieDetail) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(detail.title)
+                .font(.title3.bold())
+                .foregroundStyle(.white)
+
+            HStack(spacing: 8) {
+                Button {
+                    let codeVal = detail.code.isEmpty ? detail.externalId : detail.code
+                    UIPasteboard.general.string = codeVal
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showToast("已复制番号：\(codeVal)")
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(detail.code.isEmpty ? detail.externalId : detail.code)
+                            .font(.caption.monospaced().bold())
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 10))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.blue.opacity(0.2))
+                    .foregroundStyle(.blue)
+                    .clipShape(Capsule())
+                }
+
+                if detail.ratingScore > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill").foregroundStyle(.yellow)
+                        Text(detail.rating.isEmpty ? String(format: "%.2f", detail.ratingScore) : detail.rating)
+                    }
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.yellow.opacity(0.14))
+                    .foregroundStyle(.yellow)
+                    .clipShape(Capsule())
+                }
+
+                StatusBadge(status: detail.downloadStatus)
+            }
+        }
+    }
+
+    private func metadataGrid(detail: MovieDetail) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            infoCell(label: "番号", value: detail.code.isEmpty ? detail.externalId : detail.code)
+            infoCell(label: "日期", value: detail.releaseDate.isEmpty ? "-" : detail.releaseDate)
+            infoCell(label: "时长", value: detail.duration.isEmpty ? "-" : detail.duration)
+            infoCell(label: "片商", value: detail.studio.isEmpty ? "-" : detail.studio)
+        }
+    }
+
+    private func infoCell(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(Color.white.opacity(0.06))
+        .cornerRadius(10)
+    }
+
+    private func sectionBlock<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            content()
+        }
+    }
+
+    private func actionButtons(detail: MovieDetail) -> some View {
+        let recommended = detail.magnets.first(where: { $0.isRecommended }) ?? detail.magnets.first
+        return VStack(spacing: 10) {
+            Button {
+                Task { await push(magnetId: nil) }
+            } label: {
+                HStack(spacing: 8) {
+                    if pushingBest {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "bolt.fill")
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("一键推送最优磁力")
+                            .font(.subheadline.bold())
+                        if let rec = recommended {
+                            Text("将推送：\(rec.sizeText.isEmpty ? rec.fileName : "\(rec.sizeText) · \(rec.fileName)")")
+                                .font(.caption2)
+                                .opacity(0.85)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(detail.magnets.isEmpty ? Color.gray.opacity(0.35) : Color.blue)
+                .foregroundStyle(.white)
+                .cornerRadius(12)
+            }
+            .disabled(detail.magnets.isEmpty || pushingBest)
+
+            if let url = URL(string: detail.detailUrl), !detail.detailUrl.isEmpty {
+                Link(destination: url) {
+                    HStack {
+                        Image(systemName: "safari")
+                        Text("打开原始详情页面")
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(Color.white.opacity(0.07))
+                    .foregroundStyle(.white)
+                    .cornerRadius(12)
+                }
+            }
+        }
+    }
+
+    private func magnetsSection(detail: MovieDetail) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("全部磁力链接 (\(detail.magnets.count))")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .padding(.top, 4)
+
+            if detail.magnets.isEmpty {
+                Text("该影片暂无磁力链接")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.05))
+                    .cornerRadius(12)
+            } else {
+                ForEach(detail.magnets) { magnet in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            if magnet.isRecommended {
+                                Label("一键默认最优", systemImage: "star.fill")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.orange.opacity(0.22))
+                                    .foregroundStyle(.orange)
+                                    .clipShape(Capsule())
+                            }
+                            if magnet.pushedCount > 0 {
+                                Label("已推送 \(magnet.pushedCount) 次", systemImage: "checkmark.circle.fill")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.green.opacity(0.2))
+                                    .foregroundStyle(.green)
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                            if !magnet.sizeText.isEmpty {
+                                Text(magnet.sizeText)
+                                    .font(.caption.monospacedDigit().bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.blue.opacity(0.18))
+                                    .foregroundStyle(.blue)
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        Text(magnet.fileName.isEmpty ? magnet.infoHash : magnet.fileName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+
+                        Text(magnet.magnetUri)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+
+                        HStack(spacing: 10) {
+                            Button {
+                                UIPasteboard.general.string = magnet.magnetUri
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showToast("已复制磁力链接")
+                            } label: {
+                                Label("复制", systemImage: "doc.on.doc")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+
+                            Spacer()
+
+                            Button {
+                                Task { await push(magnetId: magnet.id) }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if pushingMagnetId == magnet.id {
+                                        ProgressView().controlSize(.small).tint(.white)
+                                    } else {
+                                        Image(systemName: "arrow.down.circle.fill")
+                                    }
+                                    Text("推送此链")
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(pushingMagnetId != nil)
+                        }
+                    }
+                    .padding(12)
+                    .background(magnet.isRecommended ? Color.orange.opacity(0.07) : Color.white.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(
+                                magnet.isRecommended ? Color.orange.opacity(0.55) : Color.white.opacity(0.08),
+                                lineWidth: 1
+                            )
+                    )
+                    .cornerRadius(12)
+                }
+            }
+        }
+    }
+
+    private func showToast(_ msg: String) {
+        withAnimation { feedbackMessage = msg }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            withAnimation {
+                if feedbackMessage == msg { feedbackMessage = nil }
+            }
+        }
+    }
+
     private func loadDetail() async {
         do {
-            detail = try await api.fetchMovieDetail(id: movieId)
+            async let detailTask = api.fetchMovieDetail(id: movieId, markViewed: true)
+            async let coverTask = api.fetchCoverImage(movieId: movieId)
+            detail = try await detailTask
+            coverImage = try? await coverTask
+            onUpdated?()
         } catch {
-            feedbackMessage = error.localizedDescription
+            showToast(error.localizedDescription)
         }
     }
 
     private func push(magnetId: Int?) async {
+        if magnetId == nil { pushingBest = true } else { pushingMagnetId = magnetId }
         do {
             let task = try await api.pushDownload(movieId: movieId, magnetId: magnetId)
-            feedbackMessage = "\(statusDisplayName(task.status)): \(task.message)"
-            await loadDetail()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            showToast("\(statusDisplayName(task.status)): \(task.message)")
+            detail = try await api.fetchMovieDetail(id: movieId, markViewed: false)
+            onUpdated?()
         } catch {
-            feedbackMessage = error.localizedDescription
+            showToast(error.localizedDescription)
         }
-    }
-
-    private func toggleSnapshot() async {
-        if detailHtml == nil {
-            do {
-                detailHtml = try await api.fetchDetailHTML(movieId: movieId)
-                showSnapshot = true
-            } catch {
-                feedbackMessage = error.localizedDescription
-            }
-        } else {
-            showSnapshot.toggle()
-        }
+        pushingBest = false
+        pushingMagnetId = nil
     }
 }

@@ -15,5 +15,15 @@
     "coverSelector": "img",
     "tagSelector": ".tag",
     "magnetSelector": "a[href^='magnet:']"
-  }
+  },
+  "configSchema": [
+    { "key": "listUrlTemplate", "label": "列表 URL 模板", "type": "text" },
+    { "key": "searchUrlTemplate", "label": "搜索 URL 模板", "type": "text" },
+    { "key": "itemSelector", "label": "影片卡片 CSS 选择器", "type": "text" },
+    { "key": "titleSelector", "label": "标题选择器", "type": "text" },
+    { "key": "linkSelector", "label": "详情链接选择器", "type": "text" },
+    { "key": "coverSelector", "label": "封面图选择器", "type": "text" },
+    { "key": "tagSelector", "label": "标签选择器", "type": "text" },
+    { "key": "magnetSelector", "label": "磁力链接选择器", "type": "text" }
+  ]
 }

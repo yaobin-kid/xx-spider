@@ -20,6 +20,7 @@ export interface MagnetItem {
   sizeBytes: number;
   pushedCount: number;
   lastPushedAt: string | null;
+  isRecommended?: boolean;
 }
 
 export interface MovieSummary {
@@ -27,10 +28,21 @@ export interface MovieSummary {
   sourceId: string;
   externalId: string;
   title: string;
+  code: string;
+  releaseDate: string;
+  duration: string;
+  studio: string;
+  rating: string;
+  ratingScore: number;
+  actors: string[];
   detailUrl: string;
   coverUrl: string;
   hasLocalCover: boolean;
   hasLocalDetail: boolean;
+  hasMagnet: boolean;
+  bestMagnetId: number | null;
+  isViewed: boolean;
+  viewedAt: string | null;
   tags: string[];
   downloadStatus: string;
   magnetCount: number;
@@ -73,6 +85,14 @@ export interface DownloadHistoryResponse {
   size: number;
 }
 
+export interface PluginSchemaField {
+  key: string;
+  label: string;
+  type: "text" | "password" | "number" | "boolean";
+  placeholder?: string;
+  helpText?: string;
+}
+
 export interface PluginItem {
   kind: "scraper" | "downloader";
   id: string;
@@ -83,6 +103,7 @@ export interface PluginItem {
     domains?: string[];
     requiresProxy?: boolean;
     requiresCfBypass?: boolean;
+    configSchema?: PluginSchemaField[];
   };
   enabled: boolean;
   config: Record<string, unknown>;
@@ -104,4 +125,18 @@ export interface NetworkSettings {
   siteProxies: Record<string, string>;
   defaultDownloaderId: string;
   defaultSavePath: string;
+  autoScrapeEnabled: boolean;
+  autoScrapeTime: string;
+  autoScrapeSourceId: string;
+  autoScrapePages: number;
+  lastAutoScrapeAt: string;
+  lastAutoScrapeMessage: string;
+}
+
+export interface NetworkTestResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  statusCode?: number;
+  version?: string;
 }

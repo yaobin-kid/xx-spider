@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from typing import Any
 
 import httpx
 
 from ..db import Database, utc_now_iso
 from ..models import NetworkSettingsPayload
-from ..security import merge_preserving_secrets, redact_sensitive_config
+from ..security import mask_url_credentials, merge_preserving_secrets, redact_sensitive_config
 
 logger = logging.getLogger(__name__)
 
@@ -276,3 +277,106 @@ class NetworkService:
             except Exception as exc:
                 last_exc = exc
         raise RuntimeError(f"抓取页面失败 ({url}): {last_exc}")
+
+    def record_auto_scrape_result(self, message: str) -> None:
+        """Persist timestamp and summary of the latest scheduled scrape run."""
+        raw = self.get_raw_settings()
+        raw["lastAutoScrapeAt"] = utc_now_iso()
+        raw["lastAutoScrapeMessage"] = message
+        with self.db.session() as conn:
+            conn.execute(
+                "UPDATE app_settings SET value_json = ?, updated_at = ? WHERE key = ?",
+                (json.dumps(raw, ensure_ascii=False), utc_now_iso(), NETWORK_SETTINGS_KEY),
+            )
+
+    async def test_proxy(
+        self,
+        *,
+        proxy_url: str | None = None,
+        test_url: str = "https://www.gstatic.com/generate_204",
+    ) -> dict[str, Any]:
+        """Verify proxy connectivity (using candidate URL if provided, else saved proxy)."""
+        candidate = (proxy_url or "").strip()
+        if not candidate or "***" in candidate:
+            candidate = self.resolve_proxy_for_source(None)
+        if not candidate:
+            return {
+                "ok": False,
+                "proxyUrlMasked": "",
+                "latencyMs": 0,
+                "statusCode": 0,
+                "message": "未配置代理地址",
+            }
+        started = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(
+                proxy=candidate, timeout=12.0, follow_redirects=True
+            ) as client:
+                resp = await client.get(test_url)
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            ok = resp.status_code < 500
+            return {
+                "ok": ok,
+                "proxyUrlMasked": mask_url_credentials(candidate),
+                "latencyMs": latency_ms,
+                "statusCode": resp.status_code,
+                "message": f"代理连通正常（HTTP {resp.status_code}，耗时 {latency_ms} ms）"
+                if ok
+                else f"代理返回异常状态码 HTTP {resp.status_code}",
+            }
+        except Exception as exc:
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            return {
+                "ok": False,
+                "proxyUrlMasked": mask_url_credentials(candidate),
+                "latencyMs": latency_ms,
+                "statusCode": 0,
+                "message": f"代理连接失败: {exc}",
+            }
+
+    async def test_flaresolverr(self, *, solver_url: str | None = None) -> dict[str, Any]:
+        """Verify FlareSolverr service reachability via sessions.list command."""
+        raw = self.get_raw_settings()
+        cf = raw.get("cfBypass") or {}
+        candidate = (solver_url or "").strip()
+        if not candidate or "***" in candidate:
+            candidate = str(cf.get("solverUrl") or "").strip()
+        if not candidate:
+            return {
+                "ok": False,
+                "solverUrlMasked": "",
+                "latencyMs": 0,
+                "version": "",
+                "message": "未配置 FlareSolverr 地址",
+            }
+        started = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                resp = await client.post(candidate, json={"cmd": "sessions.list"})
+                resp.raise_for_status()
+                data = resp.json()
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            ok = data.get("status") == "ok"
+            version = str(data.get("version") or "")
+            sessions = data.get("sessions") or []
+            return {
+                "ok": ok,
+                "solverUrlMasked": mask_url_credentials(candidate),
+                "latencyMs": latency_ms,
+                "version": version,
+                "sessionsCount": len(sessions) if isinstance(sessions, list) else 0,
+                "message": (
+                    f"FlareSolverr 正常（版本 {version or 'unknown'}，耗时 {latency_ms} ms）"
+                    if ok
+                    else f"FlareSolverr 返回错误: {data.get('message', 'unknown')}"
+                ),
+            }
+        except Exception as exc:
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            return {
+                "ok": False,
+                "solverUrlMasked": mask_url_credentials(candidate),
+                "latencyMs": latency_ms,
+                "version": "",
+                "message": f"FlareSolverr 连接失败: {exc}",
+            }

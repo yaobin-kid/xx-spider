@@ -1,0 +1,31 @@
+{
+  "id": "xunlei_nas",
+  "name": "迅雷 / 远程 API 下载插件",
+  "version": "1.0.0",
+  "defaultEnabled": true,
+  "defaultConfig": {
+    "endpoint": "http://127.0.0.1:8300",
+    "apiKey": "",
+    "timeoutSec": 15
+  },
+  "configSchema": [
+    {
+      "key": "endpoint",
+      "label": "下载服务地址",
+      "type": "text",
+      "placeholder": "http://127.0.0.1:8300 或 https://xl.ybns.pw"
+    },
+    {
+      "key": "apiKey",
+      "label": "X-API-Key 密钥",
+      "type": "password",
+      "placeholder": "tk_..."
+    },
+    {
+      "key": "timeoutSec",
+      "label": "请求超时（秒）",
+      "type": "number",
+      "placeholder": "15"
+    }
+  ]
+}

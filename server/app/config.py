@@ -29,6 +29,7 @@ class Settings:
     token_ttl_seconds: int
     default_admin_user: str
     default_admin_password: str
+    enable_scheduler: bool = True
 
 
 def _load_or_create_secret(db_dir: Path) -> str:

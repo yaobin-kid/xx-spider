@@ -1,4 +1,4 @@
-"""Movie persistence, deduplication, and on-demand local cover/detail serving."""
+"""Movie persistence, deduplication, viewed tracking, and multi-page scraping."""
 
 from __future__ import annotations
 
@@ -42,8 +42,16 @@ def extract_info_hash(magnet_uri: str) -> str:
     return hashlib.sha1(magnet_uri.strip().encode("utf-8")).hexdigest().lower()
 
 
+def pick_best_magnet_id(magnet_rows: list[Any]) -> int | None:
+    """Deterministically pick the magnet selected by one-click best download (largest size, then earliest id)."""
+    if not magnet_rows:
+        return None
+    best = max(magnet_rows, key=lambda r: (int(r["size_bytes"] or 0), -int(r["id"])))
+    return int(best["id"])
+
+
 class MovieService:
-    """Manages local movie records, deduplication, and cover/detail snapshots."""
+    """Manages local movie records, deduplication, viewed state, and cover/detail assets."""
 
     def __init__(
         self,
@@ -57,17 +65,35 @@ class MovieService:
         self.network = network
         self.plugins = plugins
 
-    def _row_to_summary(self, row: Any, magnet_count: int = 0) -> MovieSummaryOut:
+    def _row_to_summary(
+        self,
+        row: Any,
+        magnet_count: int = 0,
+        best_magnet_id: int | None = None,
+    ) -> MovieSummaryOut:
         tags = json.loads(row["tags"] or "[]")
+        actors = json.loads(row["actors"] or "[]") if "actors" in row.keys() else []
+        viewed_at = row["viewed_at"] if "viewed_at" in row.keys() else None
         return MovieSummaryOut(
             id=int(row["id"]),
             sourceId=row["source_id"],
             externalId=row["external_id"],
             title=row["title"],
+            code=row["code"] or "",
+            releaseDate=row["release_date"] or "",
+            duration=row["duration"] or "",
+            studio=row["studio"] or "",
+            rating=row["rating"] or "",
+            ratingScore=float(row["rating_score"] or 0.0),
+            actors=actors,
             detailUrl=row["detail_url"],
             coverUrl=row["cover_url"],
             hasLocalCover=self.storage.has_file(row["cover_local_path"]),
             hasLocalDetail=self.storage.has_file(row["detail_local_path"]),
+            hasMagnet=magnet_count > 0,
+            bestMagnetId=best_magnet_id,
+            isViewed=bool(viewed_at),
+            viewedAt=viewed_at,
             tags=tags,
             downloadStatus=row["download_status"],
             magnetCount=magnet_count,
@@ -81,6 +107,7 @@ class MovieService:
         source_id: str | None = None,
         keyword: str | None = None,
         status: str | None = None,
+        viewed: str | None = None,
         page: int = 1,
         size: int = 24,
     ) -> MovieListResponse:
@@ -95,10 +122,16 @@ class MovieService:
         if status:
             where_clauses.append("m.download_status = ?")
             params.append(status.strip())
+        if viewed == "viewed":
+            where_clauses.append("m.viewed_at IS NOT NULL")
+        elif viewed == "unviewed":
+            where_clauses.append("m.viewed_at IS NULL")
         if keyword:
             kw = f"%{keyword.strip()}%"
-            where_clauses.append("(m.title LIKE ? OR m.external_id LIKE ? OR m.tags LIKE ?)")
-            params.extend([kw, kw, kw])
+            where_clauses.append(
+                "(m.title LIKE ? OR m.code LIKE ? OR m.actors LIKE ? OR m.tags LIKE ? OR m.external_id LIKE ?)"
+            )
+            params.extend([kw, kw, kw, kw, kw])
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         offset = (page - 1) * size
@@ -112,7 +145,14 @@ class MovieService:
 
             rows = conn.execute(
                 f"""
-                SELECT m.*, COUNT(mg.id) AS magnet_count
+                SELECT m.*,
+                       COUNT(mg.id) AS magnet_count,
+                       (
+                           SELECT mg2.id FROM magnets mg2
+                           WHERE mg2.movie_id = m.id
+                           ORDER BY mg2.size_bytes DESC, mg2.id ASC
+                           LIMIT 1
+                       ) AS best_magnet_id
                 FROM movies m
                 LEFT JOIN magnets mg ON mg.movie_id = m.id
                 {where_sql}
@@ -124,22 +164,36 @@ class MovieService:
             ).fetchall()
 
         return MovieListResponse(
-            items=[self._row_to_summary(r, int(r["magnet_count"])) for r in rows],
+            items=[
+                self._row_to_summary(
+                    r,
+                    int(r["magnet_count"]),
+                    int(r["best_magnet_id"]) if r["best_magnet_id"] is not None else None,
+                )
+                for r in rows
+            ],
             total=total,
             page=page,
             size=size,
         )
 
-    def get_movie_detail(self, movie_id: int) -> MovieDetailOut | None:
+    def get_movie_detail(self, movie_id: int, *, mark_viewed: bool = True) -> MovieDetailOut | None:
         with self.db.session() as conn:
             row = conn.execute("SELECT * FROM movies WHERE id = ?", (movie_id,)).fetchone()
             if not row:
                 return None
+            if mark_viewed and not row["viewed_at"]:
+                conn.execute(
+                    "UPDATE movies SET viewed_at = ? WHERE id = ?",
+                    (utc_now_iso(), movie_id),
+                )
+                row = conn.execute("SELECT * FROM movies WHERE id = ?", (movie_id,)).fetchone()
             magnet_rows = conn.execute(
-                "SELECT * FROM magnets WHERE movie_id = ? ORDER BY id ASC",
+                "SELECT * FROM magnets WHERE movie_id = ? ORDER BY size_bytes DESC, id ASC",
                 (movie_id,),
             ).fetchall()
 
+        best_id = pick_best_magnet_id(magnet_rows)
         magnets = [
             MagnetOut(
                 id=int(m["id"]),
@@ -151,16 +205,43 @@ class MovieService:
                 sizeBytes=int(m["size_bytes"]),
                 pushedCount=int(m["pushed_count"]),
                 lastPushedAt=m["last_pushed_at"],
+                isRecommended=(int(m["id"]) == best_id),
             )
             for m in magnet_rows
         ]
-        summary = self._row_to_summary(row, len(magnets))
+        summary = self._row_to_summary(row, len(magnets), best_id)
         return MovieDetailOut(
             **summary.model_dump(),
             detailLocalPath=row["detail_local_path"],
             coverLocalPath=row["cover_local_path"],
             magnets=magnets,
         )
+
+    def mark_viewed(self, movie_id: int, viewed: bool = True) -> MovieSummaryOut | None:
+        with self.db.session() as conn:
+            row = conn.execute("SELECT id FROM movies WHERE id = ?", (movie_id,)).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE movies SET viewed_at = ? WHERE id = ?",
+                (utc_now_iso() if viewed else None, movie_id),
+            )
+        detail = self.get_movie_detail(movie_id, mark_viewed=False)
+        return detail
+
+    def _is_existing_complete(self, source_id: str, external_id: str) -> bool:
+        with self.db.session() as conn:
+            row = conn.execute(
+                """
+                SELECT m.id, COUNT(mg.id) AS mag_cnt
+                FROM movies m
+                LEFT JOIN magnets mg ON mg.movie_id = m.id
+                WHERE m.source_id = ? AND m.external_id = ?
+                GROUP BY m.id
+                """,
+                (source_id, external_id),
+            ).fetchone()
+            return bool(row and int(row["mag_cnt"]) > 0)
 
     async def save_scraped_item(self, source_id: str, item: dict[str, Any]) -> int:
         """Persist or incrementally update a single movie item and its local assets."""
@@ -169,11 +250,22 @@ class MovieService:
         if not external_id or not title:
             raise ValueError("影片缺少 externalId 或 title")
 
+        code = str(item.get("code") or "").strip()
+        release_date = str(item.get("releaseDate") or "").strip()
+        duration = str(item.get("duration") or "").strip()
+        studio = str(item.get("studio") or "").strip()
+        rating = str(item.get("rating") or "").strip()
+        try:
+            rating_score = float(item.get("ratingScore") or 0.0)
+        except (TypeError, ValueError):
+            rating_score = 0.0
+        actors = [str(a).strip() for a in (item.get("actors") or []) if str(a).strip()]
+
         detail_url = str(item.get("detailUrl") or "").strip()
         detail_html = str(item.get("detailHtml") or "")
         cover_url = str(item.get("coverUrl") or "").strip()
         cover_referer = str(item.get("coverReferer") or detail_url or "").strip()
-        tags = [str(t) for t in (item.get("tags") or []) if str(t).strip()]
+        tags = [str(t).strip() for t in (item.get("tags") or []) if str(t).strip()]
         now = utc_now_iso()
 
         detail_local_path = ""
@@ -197,18 +289,38 @@ class MovieService:
                 conn.execute(
                     """
                     UPDATE movies
-                    SET title = ?, detail_url = COALESCE(NULLIF(?, ''), detail_url),
-                        detail_local_path = ?, cover_url = COALESCE(NULLIF(?, ''), cover_url),
+                    SET title = ?,
+                        code = COALESCE(NULLIF(?, ''), code),
+                        release_date = COALESCE(NULLIF(?, ''), release_date),
+                        duration = COALESCE(NULLIF(?, ''), duration),
+                        studio = COALESCE(NULLIF(?, ''), studio),
+                        rating = COALESCE(NULLIF(?, ''), rating),
+                        rating_score = CASE WHEN ? > 0 THEN ? ELSE rating_score END,
+                        actors = CASE WHEN ? != '[]' THEN ? ELSE actors END,
+                        detail_url = COALESCE(NULLIF(?, ''), detail_url),
+                        detail_local_path = ?,
+                        cover_url = COALESCE(NULLIF(?, ''), cover_url),
                         cover_referer = COALESCE(NULLIF(?, ''), cover_referer),
-                        tags = ?, updated_at = ?
+                        tags = CASE WHEN ? != '[]' THEN ? ELSE tags END,
+                        updated_at = ?
                     WHERE id = ?
                     """,
                     (
                         title,
+                        code,
+                        release_date,
+                        duration,
+                        studio,
+                        rating,
+                        rating_score,
+                        rating_score,
+                        json.dumps(actors, ensure_ascii=False),
+                        json.dumps(actors, ensure_ascii=False),
                         detail_url,
                         final_detail_path,
                         cover_url,
                         cover_referer,
+                        json.dumps(tags, ensure_ascii=False),
                         json.dumps(tags, ensure_ascii=False),
                         now,
                         movie_id,
@@ -219,15 +331,23 @@ class MovieService:
                 cursor = conn.execute(
                     """
                     INSERT INTO movies (
-                        source_id, external_id, title, detail_url, detail_local_path,
-                        cover_url, cover_referer, cover_local_path, tags,
-                        download_status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 'not_downloaded', ?, ?)
+                        source_id, external_id, title, code, release_date, duration,
+                        studio, rating, rating_score, actors,
+                        detail_url, detail_local_path, cover_url, cover_referer,
+                        cover_local_path, tags, download_status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'not_downloaded', ?, ?)
                     """,
                     (
                         source_id,
                         external_id,
                         title,
+                        code,
+                        release_date,
+                        duration,
+                        studio,
+                        rating,
+                        rating_score,
+                        json.dumps(actors, ensure_ascii=False),
                         detail_url,
                         detail_local_path,
                         cover_url,
@@ -371,39 +491,57 @@ class MovieService:
         category: str = "latest",
         keyword: str = "",
         page: int = 1,
+        pages: int | None = None,
         external_id: str = "",
         fetch_details: bool = True,
+        skip_existing: bool | None = None,
     ) -> dict[str, Any]:
-        """Run a scraper plugin and persist movies, magnets, covers, and detail HTML."""
-        manifest, _, _ = self.plugins.get_plugin("scraper", source_id)
+        """Run a scraper plugin across 1..N pages, skipping existing movies when configured."""
+        manifest, _, raw_cfg = self.plugins.get_plugin("scraper", source_id)
         context = self.network.build_scrape_context(
             source_id=source_id,
             requires_proxy=bool(manifest.get("requiresProxy", True)),
             requires_cf_bypass=bool(manifest.get("requiresCfBypass", False)),
         )
-        payload = {
-            "action": action,
-            "category": category,
-            "keyword": keyword,
-            "page": page,
-            "externalId": external_id,
-            "context": context,
-        }
-        res = await self.plugins.execute_scraper(source_id, payload)
-        items = list(res.get("items") or [])
+
+        if action == "detail":
+            total_pages = 1
+        else:
+            cfg_pages = int(raw_cfg.get("pagesPerRun") or 1)
+            total_pages = max(1, min(int(pages if pages is not None else cfg_pages), 20))
+
+        effective_skip = (
+            bool(raw_cfg.get("skipExisting", True))
+            if skip_existing is None
+            else bool(skip_existing)
+        )
+
         saved_ids: list[int] = []
+        skipped_count = 0
         errors: list[str] = []
         sem = asyncio.Semaphore(4)
+        last_page = page
+        last_has_more = False
 
         async def _process_item(item: dict[str, Any]) -> None:
+            nonlocal skipped_count
             async with sem:
                 try:
                     ext_id = str(item.get("externalId") or "").strip()
                     if (
+                        effective_skip
+                        and action == "list"
+                        and ext_id
+                        and self._is_existing_complete(source_id, ext_id)
+                    ):
+                        skipped_count += 1
+                        return
+
+                    if (
                         fetch_details
                         and action == "list"
                         and ext_id
-                        and (not item.get("detailHtml") or not item.get("magnets"))
+                        and (not item.get("magnets") or not item.get("actors"))
                     ):
                         try:
                             detail_res = await self.plugins.execute_scraper(
@@ -428,13 +566,31 @@ class MovieService:
                 except Exception as exc:
                     errors.append(str(exc))
 
-        await asyncio.gather(*(_process_item(it) for it in items))
+        for cur_page in range(page, page + total_pages):
+            last_page = cur_page
+            payload = {
+                "action": action,
+                "category": category,
+                "keyword": keyword,
+                "page": cur_page,
+                "externalId": external_id,
+                "context": context,
+            }
+            res = await self.plugins.execute_scraper(source_id, payload)
+            items = list(res.get("items") or [])
+            last_has_more = bool(res.get("hasMore", False))
+            if items:
+                await asyncio.gather(*(_process_item(it) for it in items))
+            if not last_has_more:
+                break
 
         return {
             "sourceId": source_id,
-            "page": res.get("page", page),
-            "hasMore": bool(res.get("hasMore", False)),
+            "page": last_page,
+            "pagesProcessed": last_page - page + 1,
+            "hasMore": last_has_more,
             "savedCount": len(saved_ids),
+            "skippedCount": skipped_count,
             "savedMovieIds": saved_ids,
             "errors": errors,
         }
@@ -444,6 +600,13 @@ class MovieService:
         item = {
             "externalId": req.externalId,
             "title": req.title,
+            "code": req.code,
+            "releaseDate": req.releaseDate,
+            "duration": req.duration,
+            "studio": req.studio,
+            "rating": req.rating,
+            "ratingScore": req.ratingScore,
+            "actors": req.actors,
             "detailUrl": req.detailUrl,
             "detailHtml": req.detailHtml,
             "coverUrl": req.coverUrl,
@@ -454,7 +617,7 @@ class MovieService:
         return await self.save_scraped_item(req.sourceId, item)
 
     def list_sources(self) -> list[dict[str, str]]:
-        """Return known sources from scraper plugins and existing DB rows."""
+        """Return enabled scraper sources and existing DB sources."""
         seen: dict[str, str] = {}
         for p in self.plugins.list_plugins("scraper"):
             if p.get("enabled"):

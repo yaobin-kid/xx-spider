@@ -1,7 +1,8 @@
 """Built-in JavDB scraper plugin conforming to Section 6.1 protocol.
 
-Supports scraping https://javdb.com/tags?c10=1 (or configured listPath / keyword search),
-fetching detail pages for full tags, full cover, offline HTML snapshot, and all magnet links.
+Supports scraping https://javdb.com/tags/uncensored?c10=1&page=N (or configured listPath / search),
+extracting structured metadata (code, releaseDate, duration, studio, rating, actors, tags),
+all magnet links, and original detail URL without storing redundant detail HTML snapshots.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ CF_MARKERS = (
     "_cf_chl_opt",
 )
 SIZE_RE = re.compile(r"([\d.]+)\s*(TB|GB|MB|KB|B)", re.IGNORECASE)
+SCORE_RE = re.compile(r"([\d.]+)\s*分")
 
 
 def parse_size_to_bytes(meta_text: str) -> tuple[str, int]:
@@ -41,6 +43,17 @@ def parse_size_to_bytes(meta_text: str) -> tuple[str, int]:
         "TB": 1024**4,
     }.get(unit, 1)
     return f"{match.group(1)} {unit}", int(val * scale)
+
+
+def parse_rating_score(rating_text: str) -> float:
+    """Extract numeric rating score (e.g. 2.67) from '2.67分, 由5人評價'."""
+    match = SCORE_RE.search(rating_text)
+    if not match:
+        return 0.0
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return 0.0
 
 
 def _parse_cookie_header(cookie_str: str) -> dict[str, str]:
@@ -66,7 +79,6 @@ def _build_cookies(cfg: dict[str, Any], context: dict[str, Any]) -> dict[str, st
     cfg_cookie = str(cfg.get("cookie") or "").strip()
     if cfg_cookie:
         merged.update(_parse_cookie_header(cfg_cookie))
-    # Ensure adult/zh defaults unless explicitly overridden
     merged.setdefault("over18", "1")
     merged.setdefault("locale", "zh")
     return merged
@@ -157,8 +169,13 @@ def parse_list_html(html: str, base_url: str, max_items: int = 40) -> tuple[list
                 continue
 
             title_el = node.select_one(".video-title")
+            code = ""
             if title_el:
-                title = " ".join(title_el.get_text(" ", strip=True).split())
+                code_el = title_el.select_one("strong")
+                if code_el:
+                    code = code_el.get_text(strip=True)
+                full_title = " ".join(title_el.get_text(" ", strip=True).split())
+                title = str(link_el.get("title") or "").strip() or full_title
             else:
                 title = str(link_el.get("title") or external_id).strip()
 
@@ -167,6 +184,13 @@ def parse_list_html(html: str, base_url: str, max_items: int = 40) -> tuple[list
             if img_el:
                 cover_raw = str(img_el.get("data-src") or img_el.get("src") or "").strip()
             cover_url = urljoin(base_url, cover_raw) if cover_raw else ""
+
+            score_el = node.select_one(".score .value")
+            rating = " ".join(score_el.get_text(" ", strip=True).split()) if score_el else ""
+            rating_score = parse_rating_score(rating)
+
+            meta_el = node.select_one(".meta")
+            release_date = meta_el.get_text(strip=True) if meta_el else ""
 
             list_tags = [
                 t.get_text(strip=True)
@@ -178,6 +202,10 @@ def parse_list_html(html: str, base_url: str, max_items: int = 40) -> tuple[list
                 {
                     "externalId": external_id,
                     "title": title,
+                    "code": code,
+                    "releaseDate": release_date,
+                    "rating": rating,
+                    "ratingScore": rating_score,
                     "detailUrl": detail_url,
                     "coverUrl": cover_url,
                     "coverReferer": detail_url,
@@ -194,11 +222,17 @@ def parse_list_html(html: str, base_url: str, max_items: int = 40) -> tuple[list
 
 
 def parse_detail_html(html: str, detail_url: str, external_id: str, base_url: str) -> dict[str, Any]:
-    """Parse full title, cover, all tags, and all magnet links from a JavDB detail page."""
+    """Parse structured panel metadata (code, date, duration, studio, rating, tags, actors) and all magnets."""
     soup = BeautifulSoup(html, "lxml")
 
-    h2_el = soup.select_one("h2.title.is-4") or soup.select_one(".current-title")
-    title = " ".join(h2_el.get_text(" ", strip=True).split()) if h2_el else external_id
+    current_el = soup.select_one("h2.title.is-4 .current-title") or soup.select_one(".current-title")
+    h2_el = soup.select_one("h2.title.is-4")
+    if current_el:
+        title = " ".join(current_el.get_text(" ", strip=True).split())
+    elif h2_el:
+        title = " ".join(h2_el.get_text(" ", strip=True).split())
+    else:
+        title = external_id
 
     cover_el = soup.select_one("img.video-cover") or soup.select_one(".column-video-cover img")
     cover_raw = ""
@@ -206,13 +240,54 @@ def parse_detail_html(html: str, detail_url: str, external_id: str, base_url: st
         cover_raw = str(cover_el.get("data-src") or cover_el.get("src") or "").strip()
     cover_url = urljoin(base_url, cover_raw) if cover_raw else ""
 
+    code = ""
+    release_date = ""
+    duration = ""
+    studio = ""
+    rating = ""
+    rating_score = 0.0
     tags: list[str] = []
-    seen_tags: set[str] = set()
-    for tag_el in soup.select(".panel-block .value a[href*='/tags']"):
-        tag_text = tag_el.get_text(strip=True)
-        if tag_text and tag_text not in seen_tags:
-            seen_tags.add(tag_text)
-            tags.append(tag_text)
+    actors: list[str] = []
+
+    for blk in soup.select("nav.movie-panel-info .panel-block"):
+        label_el = blk.select_one("strong")
+        val_el = blk.select_one(".value")
+        if not label_el or not val_el:
+            continue
+        label = label_el.get_text(strip=True).rstrip(":：")
+        if label in ("番號", "番号", "識別碼", "识别码"):
+            code = val_el.get_text(" ", strip=True)
+        elif label in ("日期", "發行日期", "发行日期"):
+            release_date = val_el.get_text(" ", strip=True)
+        elif label in ("時長", "时长"):
+            duration = val_el.get_text(" ", strip=True)
+        elif label in ("片商", "發行商", "发行商"):
+            studio = val_el.get_text(" ", strip=True)
+        elif label in ("評分", "评分"):
+            rating = " ".join(val_el.get_text(" ", strip=True).split())
+            rating_score = parse_rating_score(rating)
+        elif label in ("類別", "类别", "標籤", "标签"):
+            seen_tags: set[str] = set()
+            for tag_el in val_el.select("a"):
+                t_text = tag_el.get_text(strip=True)
+                if t_text and t_text not in seen_tags:
+                    seen_tags.add(t_text)
+                    tags.append(t_text)
+        elif label in ("演員", "演员"):
+            seen_actors: set[str] = set()
+            for actor_el in val_el.select("a"):
+                a_text = actor_el.get_text(strip=True)
+                if a_text and a_text not in seen_actors:
+                    seen_actors.add(a_text)
+                    actors.append(a_text)
+
+    if not tags:
+        seen_tags_fb: set[str] = set()
+        for tag_el in soup.select(".panel-block .value a[href*='/tags']"):
+            t_text = tag_el.get_text(strip=True)
+            if t_text and t_text not in seen_tags_fb:
+                seen_tags_fb.add(t_text)
+                tags.append(t_text)
 
     magnets: list[dict[str, Any]] = []
     seen_uris: set[str] = set()
@@ -239,7 +314,6 @@ def parse_detail_html(html: str, detail_url: str, external_id: str, base_url: st
             }
         )
 
-    # Fallback: capture any magnet links inside #magnets-content if row class differs
     if not magnets:
         for a_el in soup.select("#magnets-content a[href^='magnet:']"):
             uri = str(a_el.get("href") or "").strip()
@@ -257,8 +331,15 @@ def parse_detail_html(html: str, detail_url: str, external_id: str, base_url: st
     return {
         "externalId": external_id,
         "title": title,
+        "code": code,
+        "releaseDate": release_date,
+        "duration": duration,
+        "studio": studio,
+        "rating": rating,
+        "ratingScore": rating_score,
+        "actors": actors,
         "detailUrl": detail_url,
-        "detailHtml": html,
+        "detailHtml": "",
         "coverUrl": cover_url,
         "coverReferer": detail_url,
         "tags": tags,
@@ -290,7 +371,7 @@ async def run(payload: dict[str, Any]) -> dict[str, Any]:
         item = parse_detail_html(html, detail_url, clean_id, base_url)
         return {"sourceId": "javdb", "page": 1, "hasMore": False, "items": [item]}
 
-    list_path = str(cfg.get("listPath") or "/tags?c10=1").strip()
+    list_path = str(cfg.get("listPath") or "/tags/uncensored?c10=1").strip()
     if keyword:
         target_url = f"{base_url}/search?q={quote_plus(keyword)}&f=all&page={page}"
     else:

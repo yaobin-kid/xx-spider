@@ -13,7 +13,8 @@ data class MagnetItem(
     val fileName: String,
     val sizeText: String,
     val sizeBytes: Long,
-    val pushedCount: Int
+    val pushedCount: Int,
+    val isRecommended: Boolean
 )
 
 data class MovieSummary(
@@ -21,10 +22,18 @@ data class MovieSummary(
     val sourceId: String,
     val externalId: String,
     val title: String,
+    val code: String,
+    val releaseDate: String,
+    val duration: String,
+    val studio: String,
+    val rating: String,
+    val ratingScore: Double,
+    val actors: List<String>,
     val detailUrl: String,
     val coverUrl: String,
     val hasLocalCover: Boolean,
-    val hasLocalDetail: Boolean,
+    val hasMagnet: Boolean,
+    val isViewed: Boolean,
     val tags: List<String>,
     val downloadStatus: String,
     val magnetCount: Int
@@ -52,7 +61,7 @@ fun statusDisplayName(status: String): String = when (status) {
     "queued" -> "已入队"
     "downloading" -> "下载中"
     "completed" -> "已完成"
-    "duplicate" -> "重复"
+    "duplicate" -> "已存在"
     "failed" -> "失败"
     else -> status
 }

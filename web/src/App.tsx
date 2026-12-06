@@ -46,6 +46,7 @@ export function App() {
   const [sources, setSources] = useState<Array<{ id: string; name: string }>>([]);
   const [sourceFilter, setSourceFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [viewedFilter, setViewedFilter] = useState("all");
   const [keyword, setKeyword] = useState("");
   const [scraping, setScraping] = useState(false);
 
@@ -78,6 +79,7 @@ export function App() {
       listMovies({
         sourceId: sourceFilter || undefined,
         status: statusFilter || undefined,
+        viewed: viewedFilter,
         keyword: keyword || undefined,
       }),
       getSources(),
@@ -99,7 +101,7 @@ export function App() {
     } else if (tab === "downloads") {
       refreshHistory().catch((e) => showToast(e instanceof Error ? e.message : "加载下载记录失败"));
     }
-  }, [user, tab, sourceFilter, statusFilter]);
+  }, [user, tab, sourceFilter, statusFilter, viewedFilter]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -115,12 +117,14 @@ export function App() {
   };
 
   const handleScrape = async () => {
-    const targetSource = sourceFilter || sources[0]?.id || "site_example";
+    const targetSource = sourceFilter || sources[0]?.id || "javdb";
     setScraping(true);
     try {
-      const res = await runScrape({ sourceId: targetSource, keyword });
+      const res = await runScrape({ sourceId: targetSource, keyword, skipExisting: true });
       await refreshMovies();
-      showToast(`采集完成：已入库 ${res.savedCount} 部影片`);
+      showToast(
+        `采集完成：新增 ${res.savedCount} 部，跳过已入库 ${res.skippedCount ?? 0} 部`
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "采集失败");
     } finally {
@@ -237,8 +241,13 @@ export function App() {
                   </option>
                 ))}
               </select>
+              <select value={viewedFilter} onChange={(e) => setViewedFilter(e.target.value)}>
+                <option value="all">全部浏览状态</option>
+                <option value="unviewed">未查看</option>
+                <option value="viewed">已查看</option>
+              </select>
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-                <option value="">全部状态</option>
+                <option value="">全部下载状态</option>
                 {Object.entries(STATUS_LABELS).map(([k, v]) => (
                   <option key={k} value={k}>
                     {v}
@@ -248,7 +257,7 @@ export function App() {
               <input
                 className="search-input"
                 value={keyword}
-                placeholder="搜索片名 / 番号 / 标签..."
+                placeholder="搜索片名 / 番号 / 演员 / 标签..."
                 onChange={(e) => setKeyword(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && refreshMovies()}
               />
@@ -263,7 +272,7 @@ export function App() {
             {movies.length === 0 ? (
               <div className="panel-card" style={{ textAlign: "center", padding: 48 }}>
                 <p style={{ color: "var(--muted)" }}>
-                  本地库暂无影片，点击右上角“立即采集入库”从示例插件抓取影片。
+                  本地库暂无匹配影片，点击右上角“立即采集入库”从插件抓取影片。
                 </p>
               </div>
             ) : (
@@ -275,31 +284,36 @@ export function App() {
                       <span className={`badge badge-overlay status-${m.downloadStatus}`}>
                         {labelForStatus(m.downloadStatus)}
                       </span>
+                      {m.isViewed && <span className="badge badge-viewed-overlay">已看</span>}
+                      {m.ratingScore > 0 && (
+                        <span className="badge badge-score-overlay">★ {m.ratingScore.toFixed(2)}</span>
+                      )}
                     </div>
                     <div className="card-body">
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                        <span className="code-pill">{m.code || m.externalId}</span>
+                        <span style={{ fontSize: 11, color: m.hasMagnet ? "#34d399" : "var(--muted)" }}>
+                          {m.hasMagnet ? `含磁力(${m.magnetCount})` : "无磁力"}
+                        </span>
+                      </div>
                       <div className="card-title" onClick={() => setSelectedMovieId(m.id)}>
                         {m.title}
                       </div>
-                      <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                        {m.sourceId} · {m.magnetCount} 条磁力
-                      </div>
-                      <div className="tags-row">
-                        {m.tags.slice(0, 4).map((t) => (
-                          <span key={t} className="tag-chip">
-                            {t}
-                          </span>
-                        ))}
-                      </div>
+                      {m.actors.length > 0 && (
+                        <div style={{ fontSize: 12, color: "var(--muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          演员：{m.actors.join(" / ")}
+                        </div>
+                      )}
                       <div className="card-actions">
                         <button
                           className="btn btn-secondary btn-sm"
                           onClick={() => setSelectedMovieId(m.id)}
                         >
-                          详情/快照
+                          {m.magnetCount > 1 ? "详情 / 选链" : "详情"}
                         </button>
                         <button
                           className="btn btn-primary btn-sm"
-                          disabled={m.magnetCount === 0}
+                          disabled={!m.hasMagnet}
                           onClick={() => handlePushDownload(m.id)}
                         >
                           一键下载
@@ -359,6 +373,7 @@ export function App() {
         <MovieDetailModal
           movieId={selectedMovieId}
           onClose={() => setSelectedMovieId(null)}
+          onViewedChanged={refreshMovies}
           onPushDownload={handlePushDownload}
           statusLabel={labelForStatus}
         />

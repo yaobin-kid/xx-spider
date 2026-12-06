@@ -7,24 +7,339 @@ struct AuthCoverView: View {
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            Color.secondary.opacity(0.15)
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: "film")
-                    .foregroundStyle(.secondary)
+        GeometryReader { geo in
+            ZStack {
+                Color(white: 0.12)
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else {
+                    Image(systemName: "film")
+                        .font(.title2)
+                        .foregroundStyle(.white.opacity(0.25))
+                }
             }
         }
-        .clipped()
         .task(id: movieId) {
-            if let data = try? await api.fetchCoverData(movieId: movieId),
-               let img = UIImage(data: data) {
-                image = img
+            if let cached = CoverImageCache.shared.image(for: movieId) {
+                image = cached
+                return
+            }
+            if let fetched = try? await api.fetchCoverImage(movieId: movieId) {
+                image = fetched
             }
         }
+    }
+}
+
+struct StatusBadge: View {
+    let status: String
+
+    private var color: Color {
+        switch status {
+        case "queued": return .blue
+        case "downloading": return .purple
+        case "completed": return .green
+        case "duplicate": return .orange
+        case "failed": return .red
+        default: return .gray
+        }
+    }
+
+    var body: some View {
+        if status != "not_downloaded" {
+            Text(statusDisplayName(status))
+                .font(.system(size: 10, weight: .semibold))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(color.opacity(0.92))
+                .foregroundStyle(.white)
+                .clipShape(Capsule())
+        }
+    }
+}
+
+struct MagnetPickerSheet: View {
+    @EnvironmentObject var api: APIClient
+    @Environment(\.dismiss) private var dismiss
+
+    let movie: MovieSummary
+    let onPicked: (DownloadTask) -> Void
+
+    @State private var detail: MovieDetail?
+    @State private var pushingId: Int?
+    @State private var errorMsg: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let detail {
+                    List {
+                        Section {
+                            ForEach(detail.magnets) { magnet in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 6) {
+                                        if magnet.isRecommended {
+                                            Label("一键默认最优", systemImage: "star.fill")
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color.orange.opacity(0.2))
+                                                .foregroundStyle(.orange)
+                                                .clipShape(Capsule())
+                                        }
+                                        if magnet.pushedCount > 0 {
+                                            Label("已推送 \(magnet.pushedCount) 次", systemImage: "checkmark.circle.fill")
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color.green.opacity(0.2))
+                                                .foregroundStyle(.green)
+                                                .clipShape(Capsule())
+                                        }
+                                        Spacer()
+                                        if !magnet.sizeText.isEmpty {
+                                            Text(magnet.sizeText)
+                                                .font(.caption.monospacedDigit().weight(.semibold))
+                                                .foregroundStyle(.blue)
+                                        }
+                                    }
+
+                                    Text(magnet.fileName.isEmpty ? magnet.infoHash : magnet.fileName)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(2)
+
+                                    HStack(spacing: 10) {
+                                        Button {
+                                            UIPasteboard.general.string = magnet.magnetUri
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        } label: {
+                                            Label("复制磁力", systemImage: "doc.on.doc")
+                                                .font(.caption)
+                                        }
+                                        .buttonStyle(.bordered)
+
+                                        Spacer()
+
+                                        Button {
+                                            Task { await push(magnetId: magnet.id) }
+                                        } label: {
+                                            if pushingId == magnet.id {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                Label("推送此链", systemImage: "arrow.down.circle.fill")
+                                                    .font(.caption.weight(.semibold))
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .disabled(pushingId != nil)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        } header: {
+                            Text("请选择要推送到下载器的磁力链接（共 \(detail.magnets.count) 条）")
+                        }
+                    }
+                } else if let errorMsg {
+                    VStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.largeTitle)
+                            .foregroundStyle(.orange)
+                        Text("加载失败")
+                            .font(.headline)
+                        Text(errorMsg)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                } else {
+                    ProgressView("正在读取磁力列表...")
+                }
+            }
+            .navigationTitle(movie.code.isEmpty ? "选择磁力链接" : movie.code)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task {
+                do {
+                    detail = try await api.fetchMovieDetail(id: movie.id, markViewed: false)
+                } catch {
+                    errorMsg = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func push(magnetId: Int) async {
+        pushingId = magnetId
+        do {
+            let task = try await api.pushDownload(movieId: movie.id, magnetId: magnetId)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            onPicked(task)
+            dismiss()
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+        pushingId = nil
+    }
+}
+
+struct MovieCardView: View {
+    let movie: MovieSummary
+    let isPushing: Bool
+    let onQuickDownload: () -> Void
+    let onPickMagnet: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                AuthCoverView(movieId: movie.id)
+                    .aspectRatio(0.72, contentMode: .fit)
+
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.72)],
+                    startPoint: .center,
+                    endPoint: .bottom
+                )
+
+                VStack {
+                    HStack {
+                        if movie.isViewed {
+                            Text("已看")
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.ultraThinMaterial)
+                                .foregroundStyle(.green)
+                                .clipShape(Capsule())
+                        }
+                        Spacer()
+                        StatusBadge(status: movie.downloadStatus)
+                    }
+                    Spacer()
+                    HStack {
+                        if movie.ratingScore > 0 {
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.yellow)
+                                Text(String(format: "%.2f", movie.ratingScore))
+                                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.65))
+                            .clipShape(Capsule())
+                        }
+                        Spacer()
+                        if movie.hasMagnet {
+                            HStack(spacing: 3) {
+                                Image(systemName: "link")
+                                    .font(.system(size: 9))
+                                Text("\(movie.magnetCount)")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.85))
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                        }
+                    }
+                }
+                .padding(8)
+            }
+            .clipped()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(movie.code.isEmpty ? movie.externalId : movie.code)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.blue.opacity(0.18))
+                        .foregroundStyle(.blue)
+                        .cornerRadius(5)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 0)
+
+                    if !movie.hasMagnet {
+                        Text("无磁力")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text(movie.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .frame(height: 36, alignment: .topLeading)
+
+                HStack(spacing: 4) {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text(movie.actors.isEmpty ? "未知演员" : movie.actors.joined(separator: " / "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 6) {
+                    Button(action: onQuickDownload) {
+                        HStack(spacing: 4) {
+                            if isPushing {
+                                ProgressView().controlSize(.small).tint(.white)
+                            } else {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 12))
+                            }
+                            Text(movie.magnetCount > 1 ? "一键最优" : "一键下载")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(movie.hasMagnet ? Color.blue : Color.gray.opacity(0.3))
+                        .foregroundStyle(.white)
+                        .cornerRadius(8)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!movie.hasMagnet || isPushing)
+
+                    if movie.magnetCount > 1 {
+                        Button(action: onPickMagnet) {
+                            Text("选链")
+                                .font(.system(size: 11, weight: .semibold))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
+                                .background(Color.white.opacity(0.1))
+                                .foregroundStyle(.white)
+                                .cornerRadius(8)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(10)
+        }
+        .background(Color(white: 0.11))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+        .cornerRadius(14)
     }
 }
 
@@ -33,87 +348,147 @@ struct MovieFeedView: View {
 
     @State private var sources: [SourceItem] = []
     @State private var selectedSource: String?
+    @State private var viewedFilter = "all"
     @State private var keyword = ""
     @State private var movies: [MovieSummary] = []
+    @State private var totalMovies = 0
+    @State private var currentPage = 1
+    @State private var loading = false
+    @State private var scraping = false
+    @State private var pushingMovieId: Int?
+    @State private var pickerMovie: MovieSummary?
     @State private var toastMessage: String?
 
-    private let columns = [GridItem(.adaptive(minimum: 155), spacing: 12)]
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        Button("全部来源") { selectedSource = nil }
-                            .buttonStyle(.borderedProminent)
-                            .tint(selectedSource == nil ? .blue : .gray)
-                        ForEach(sources) { src in
-                            Button(src.name) { selectedSource = src.id }
+            ZStack(alignment: .top) {
+                Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            filterChip(title: "全部", active: viewedFilter == "all") {
+                                viewedFilter = "all"
+                            }
+                            filterChip(title: "未看", active: viewedFilter == "unviewed") {
+                                viewedFilter = "unviewed"
+                            }
+                            filterChip(title: "已看", active: viewedFilter == "viewed") {
+                                viewedFilter = "viewed"
+                            }
+
+                            Divider().frame(height: 18).padding(.horizontal, 2)
+
+                            filterChip(title: "全部源", active: selectedSource == nil) {
+                                selectedSource = nil
+                            }
+                            ForEach(sources) { src in
+                                filterChip(title: src.name, active: selectedSource == src.id) {
+                                    selectedSource = src.id
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    }
+
+                    ScrollView {
+                        if movies.isEmpty && !loading {
+                            VStack(spacing: 12) {
+                                Image(systemName: "film.stack")
+                                    .font(.system(size: 40))
+                                    .foregroundStyle(.secondary)
+                                Text("暂无匹配影片")
+                                    .font(.headline)
+                                Button("立即从插件采集最新数据") {
+                                    Task { await triggerScrape() }
+                                }
                                 .buttonStyle(.borderedProminent)
-                                .tint(selectedSource == src.id ? .blue : .gray)
+                            }
+                            .padding(.top, 80)
+                        } else {
+                            LazyVGrid(columns: columns, spacing: 12) {
+                                ForEach(movies) { movie in
+                                    NavigationLink(destination: MovieDetailView(movieId: movie.id, onUpdated: {
+                                        Task { await reload(reset: true) }
+                                    })) {
+                                        MovieCardView(
+                                            movie: movie,
+                                            isPushing: pushingMovieId == movie.id,
+                                            onQuickDownload: {
+                                                Task { await quickDownload(movieId: movie.id) }
+                                            },
+                                            onPickMagnet: {
+                                                pickerMovie = movie
+                                            }
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.top, 4)
+                            .padding(.bottom, 24)
+
+                            if movies.count < totalMovies {
+                                Button {
+                                    Task { await loadMore() }
+                                } label: {
+                                    Text(loading ? "加载中..." : "加载更多 (\(movies.count)/\(totalMovies))")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                }
+                                .buttonStyle(.bordered)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 30)
+                            }
                         }
                     }
-                    .padding(.horizontal)
+                    .refreshable { await reload(reset: true) }
                 }
 
                 if let toastMessage {
                     Text(toastMessage)
-                        .font(.footnote)
-                        .padding(8)
-                        .frame(maxWidth: .infinity)
-                        .background(Color.blue.opacity(0.15))
-                        .cornerRadius(8)
-                        .padding(.horizontal)
-                }
-
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(movies) { movie in
-                            VStack(alignment: .leading, spacing: 6) {
-                                NavigationLink(destination: MovieDetailView(movieId: movie.id)) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        AuthCoverView(movieId: movie.id)
-                                            .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                                            .cornerRadius(10)
-
-                                        Text(movie.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .lineLimit(2)
-                                            .foregroundStyle(.primary)
-
-                                        Text("\(movie.sourceId) · \(statusDisplayName(movie.downloadStatus))")
-                                            .font(.caption)
-                                            .foregroundStyle(.blue)
-                                    }
-                                }
-
-                                Button {
-                                    Task { await quickDownload(movieId: movie.id) }
-                                } label: {
-                                    Label("一键下载", systemImage: "arrow.down.circle.fill")
-                                        .font(.caption.weight(.medium))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(movie.magnetCount == 0)
-                            }
-                            .padding(8)
-                            .background(Color(.secondarySystemBackground))
-                            .cornerRadius(12)
-                        }
-                    }
-                    .padding()
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.blue.opacity(0.95))
+                        .clipShape(Capsule())
+                        .shadow(radius: 8)
+                        .padding(.top, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .navigationTitle("AVSpider 影片库")
-            .searchable(text: $keyword, prompt: "搜索片名 / 番号 / 标签")
-            .onSubmit(of: .search) { Task { await reload() } }
-            .onChange(of: selectedSource) { _ in Task { await reload() } }
+            .navigationTitle("AVSpider (\(totalMovies))")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $keyword, prompt: "搜索片名 / 番号 / 演员 / 标签")
+            .onSubmit(of: .search) { Task { await reload(reset: true) } }
+            .onChange(of: selectedSource) { _ in Task { await reload(reset: true) } }
+            .onChange(of: viewedFilter) { _ in Task { await reload(reset: true) } }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        Task { await triggerScrape() }
+                    } label: {
+                        if scraping {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise.icloud")
+                        }
+                    }
+                    .disabled(scraping)
+
                     NavigationLink(destination: DownloadHistoryView()) {
                         Image(systemName: "clock.arrow.circlepath")
                     }
+
                     Button {
                         Task { await api.logout() }
                     } label: {
@@ -121,29 +496,93 @@ struct MovieFeedView: View {
                     }
                 }
             }
-            .task { await reload() }
-            .refreshable { await reload() }
+            .sheet(item: $pickerMovie) { movie in
+                MagnetPickerSheet(movie: movie) { task in
+                    showToast("\(statusDisplayName(task.status)): \(task.message)")
+                    Task { await reload(reset: true) }
+                }
+                .environmentObject(api)
+            }
+            .task { await reload(reset: true) }
         }
     }
 
-    private func reload() async {
+    private func filterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(active ? Color.blue : Color.white.opacity(0.08))
+                .foregroundStyle(active ? .white : .secondary)
+                .clipShape(Capsule())
+        }
+    }
+
+    private func showToast(_ msg: String) {
+        withAnimation { toastMessage = msg }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            withAnimation {
+                if toastMessage == msg { toastMessage = nil }
+            }
+        }
+    }
+
+    private func reload(reset: Bool) async {
+        loading = true
+        if reset { currentPage = 1 }
         do {
             if sources.isEmpty {
                 sources = try await api.fetchSources()
             }
-            movies = try await api.fetchMovies(sourceId: selectedSource, keyword: keyword)
+            let res = try await api.fetchMovies(
+                sourceId: selectedSource,
+                keyword: keyword,
+                viewed: viewedFilter,
+                page: currentPage
+            )
+            if reset {
+                movies = res.items
+            } else {
+                movies.append(contentsOf: res.items)
+            }
+            totalMovies = res.total
         } catch {
-            toastMessage = error.localizedDescription
+            showToast(error.localizedDescription)
         }
+        loading = false
+    }
+
+    private func loadMore() async {
+        guard !loading else { return }
+        currentPage += 1
+        await reload(reset: false)
     }
 
     private func quickDownload(movieId: Int) async {
+        pushingMovieId = movieId
         do {
             let task = try await api.pushDownload(movieId: movieId)
-            toastMessage = "\(statusDisplayName(task.status)): \(task.message)"
-            await reload()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            showToast("\(statusDisplayName(task.status)): \(task.message)")
+            await reload(reset: true)
         } catch {
-            toastMessage = error.localizedDescription
+            showToast(error.localizedDescription)
         }
+        pushingMovieId = nil
+    }
+
+    private func triggerScrape() async {
+        scraping = true
+        let targetSource = selectedSource ?? sources.first?.id ?? "javdb"
+        do {
+            let res = try await api.runScrape(sourceId: targetSource)
+            showToast("采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部")
+            await reload(reset: true)
+        } catch {
+            showToast(error.localizedDescription)
+        }
+        scraping = false
     }
 }

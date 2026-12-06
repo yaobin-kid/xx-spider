@@ -1,4 +1,4 @@
-"""Movie query, local cover/detail-page serving, and browser ingest endpoints."""
+"""Movie query, viewed tracking, local cover serving, and browser ingest endpoints."""
 
 from __future__ import annotations
 
@@ -9,8 +9,10 @@ from ..deps import AppContainer, get_container, get_current_user
 from ..models import (
     DownloadPushRequest,
     IngestMovieRequest,
+    MarkViewedRequest,
     MovieDetailOut,
     MovieListResponse,
+    MovieSummaryOut,
     UserInfo,
 )
 
@@ -30,6 +32,7 @@ def list_movies(
     sourceId: str | None = Query(default=None),
     keyword: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
+    viewed: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=24, ge=1, le=100),
     _: UserInfo = Depends(get_current_user),
@@ -39,6 +42,7 @@ def list_movies(
         source_id=sourceId,
         keyword=keyword,
         status=status_filter,
+        viewed=viewed,
         page=page,
         size=size,
     )
@@ -47,10 +51,24 @@ def list_movies(
 @router.get("/movies/{movie_id}", response_model=MovieDetailOut)
 def get_movie(
     movie_id: int,
+    markViewed: bool = Query(default=True),
     _: UserInfo = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> MovieDetailOut:
-    movie = container.movies.get_movie_detail(movie_id)
+    movie = container.movies.get_movie_detail(movie_id, mark_viewed=markViewed)
+    if not movie:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="影片不存在")
+    return movie
+
+
+@router.post("/movies/{movie_id}/viewed", response_model=MovieSummaryOut)
+def mark_movie_viewed(
+    movie_id: int,
+    payload: MarkViewedRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> MovieSummaryOut:
+    movie = container.movies.mark_viewed(movie_id, viewed=payload.viewed)
     if not movie:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="影片不存在")
     return movie

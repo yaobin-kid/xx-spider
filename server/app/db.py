@@ -1,4 +1,4 @@
-"""SQLite database initialization and connection helpers."""
+"""SQLite database initialization, schema migration, and connection helpers."""
 
 from __future__ import annotations
 
@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS movies (
     source_id TEXT NOT NULL,
     external_id TEXT NOT NULL,
     title TEXT NOT NULL,
+    code TEXT NOT NULL DEFAULT '',
+    release_date TEXT NOT NULL DEFAULT '',
+    duration TEXT NOT NULL DEFAULT '',
+    studio TEXT NOT NULL DEFAULT '',
+    rating TEXT NOT NULL DEFAULT '',
+    rating_score REAL NOT NULL DEFAULT 0.0,
+    actors TEXT NOT NULL DEFAULT '[]',
     detail_url TEXT NOT NULL DEFAULT '',
     detail_local_path TEXT NOT NULL DEFAULT '',
     cover_url TEXT NOT NULL DEFAULT '',
@@ -54,6 +61,7 @@ CREATE TABLE IF NOT EXISTS movies (
     cover_local_path TEXT NOT NULL DEFAULT '',
     tags TEXT NOT NULL DEFAULT '[]',
     download_status TEXT NOT NULL DEFAULT 'not_downloaded',
+    viewed_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -98,6 +106,17 @@ CREATE INDEX IF NOT EXISTS idx_download_tasks_movie ON download_tasks (movie_id,
 CREATE INDEX IF NOT EXISTS idx_download_tasks_hash ON download_tasks (info_hash);
 """
 
+MOVIE_MIGRATIONS = (
+    ("code", "TEXT NOT NULL DEFAULT ''"),
+    ("release_date", "TEXT NOT NULL DEFAULT ''"),
+    ("duration", "TEXT NOT NULL DEFAULT ''"),
+    ("studio", "TEXT NOT NULL DEFAULT ''"),
+    ("rating", "TEXT NOT NULL DEFAULT ''"),
+    ("rating_score", "REAL NOT NULL DEFAULT 0.0"),
+    ("actors", "TEXT NOT NULL DEFAULT '[]'"),
+    ("viewed_at", "TEXT"),
+)
+
 
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
@@ -134,3 +153,10 @@ class Database:
     def init_schema(self) -> None:
         with self.session() as conn:
             conn.executescript(SCHEMA_SQL)
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(movies)").fetchall()
+            }
+            for col_name, col_def in MOVIE_MIGRATIONS:
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE movies ADD COLUMN {col_name} {col_def}")

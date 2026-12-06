@@ -30,6 +30,8 @@ struct MagnetItem: Codable, Identifiable {
     let sizeText: String
     let sizeBytes: Int
     let pushedCount: Int
+    let lastPushedAt: String?
+    let isRecommended: Bool
 }
 
 struct MovieSummary: Codable, Identifiable {
@@ -37,10 +39,20 @@ struct MovieSummary: Codable, Identifiable {
     let sourceId: String
     let externalId: String
     let title: String
+    let code: String
+    let releaseDate: String
+    let duration: String
+    let studio: String
+    let rating: String
+    let ratingScore: Double
+    let actors: [String]
     let detailUrl: String
     let coverUrl: String
     let hasLocalCover: Bool
-    let hasLocalDetail: Bool
+    let hasMagnet: Bool
+    let bestMagnetId: Int?
+    let isViewed: Bool
+    let viewedAt: String?
     let tags: [String]
     let downloadStatus: String
     let magnetCount: Int
@@ -58,11 +70,22 @@ struct MovieDetail: Codable {
     let sourceId: String
     let externalId: String
     let title: String
+    let code: String
+    let releaseDate: String
+    let duration: String
+    let studio: String
+    let rating: String
+    let ratingScore: Double
+    let actors: [String]
     let detailUrl: String
     let hasLocalCover: Bool
-    let hasLocalDetail: Bool
+    let hasMagnet: Bool
+    let bestMagnetId: Int?
+    let isViewed: Bool
+    let viewedAt: String?
     let tags: [String]
     let downloadStatus: String
+    let magnetCount: Int
     let magnets: [MagnetItem]
 }
 
@@ -82,6 +105,11 @@ struct DownloadHistoryResponse: Codable {
     let total: Int
 }
 
+struct ScrapeRunResponse: Codable {
+    let savedCount: Int
+    let skippedCount: Int?
+}
+
 func statusDisplayName(_ status: String) -> String {
     switch status {
     case "not_downloaded": return "未下载"
@@ -89,7 +117,7 @@ func statusDisplayName(_ status: String) -> String {
     case "queued": return "已入队"
     case "downloading": return "下载中"
     case "completed": return "已完成"
-    case "duplicate": return "重复"
+    case "duplicate": return "已存在"
     case "failed": return "失败"
     default: return status
     }

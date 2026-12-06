@@ -1,6 +1,7 @@
 package com.avspider.android.ui
 
-import android.webkit.WebView
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -13,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
@@ -22,10 +24,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.avspider.android.data.*
@@ -138,6 +140,7 @@ fun MovieFeedScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var sources by remember { mutableStateOf<List<SourceItem>>(emptyList()) }
     var selectedSource by remember { mutableStateOf<String?>(null) }
+    var viewedFilter by remember { mutableStateOf("all") }
     var keyword by remember { mutableStateOf("") }
     var movies by remember { mutableStateOf<List<MovieSummary>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -147,7 +150,7 @@ fun MovieFeedScreen(
             loading = true
             runCatching {
                 if (sources.isEmpty()) sources = api.getSources()
-                movies = api.listMovies(selectedSource, keyword)
+                movies = api.listMovies(selectedSource, keyword, viewedFilter)
             }.onFailure {
                 snackbarHostState.showSnackbar(it.message ?: "加载失败")
             }
@@ -155,7 +158,7 @@ fun MovieFeedScreen(
         }
     }
 
-    LaunchedEffect(selectedSource) { reload() }
+    LaunchedEffect(selectedSource, viewedFilter) { reload() }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -195,7 +198,7 @@ fun MovieFeedScreen(
                 OutlinedTextField(
                     value = keyword,
                     onValueChange = { keyword = it },
-                    placeholder = { Text("搜索片名 / 番号 / 标签") },
+                    placeholder = { Text("搜索片名 / 番号 / 演员 / 标签") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -211,11 +214,10 @@ fun MovieFeedScreen(
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
-                    selected = selectedSource == null,
-                    onClick = { selectedSource = null },
-                    label = { Text("全部来源") }
-                )
+                FilterChip(selected = viewedFilter == "all", onClick = { viewedFilter = "all" }, label = { Text("全部") })
+                FilterChip(selected = viewedFilter == "unviewed", onClick = { viewedFilter = "unviewed" }, label = { Text("未看") })
+                FilterChip(selected = viewedFilter == "viewed", onClick = { viewedFilter = "viewed" }, label = { Text("已看") })
+                FilterChip(selected = selectedSource == null, onClick = { selectedSource = null }, label = { Text("全部源") })
                 sources.forEach { src ->
                     FilterChip(
                         selected = selectedSource == src.id,
@@ -250,20 +252,46 @@ fun MovieFeedScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(3f / 4f)
+                                    .aspectRatio(0.72f)
                             )
                             Column(modifier = Modifier.padding(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        movie.code.ifBlank { movie.externalId },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    if (movie.ratingScore > 0) {
+                                        Text(
+                                            "★ ${String.format("%.2f", movie.ratingScore)}",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     movie.title,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleSmall
                                 )
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(3.dp))
                                 Text(
-                                    "${movie.sourceId} · ${statusDisplayName(movie.downloadStatus)}",
+                                    (if (movie.actors.isNotEmpty()) movie.actors.joinToString(" / ") else "未知演员") +
+                                        (if (movie.isViewed) " · 已看" else ""),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "${if (movie.hasMagnet) "含磁力(${movie.magnetCount})" else "无磁力"} · ${statusDisplayName(movie.downloadStatus)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.secondary
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Button(
@@ -279,13 +307,13 @@ fun MovieFeedScreen(
                                                 }
                                         }
                                     },
-                                    enabled = movie.magnetCount > 0,
+                                    enabled = movie.hasMagnet,
                                     contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("一键下载", style = MaterialTheme.typography.labelMedium)
+                                    Text(if (movie.magnetCount > 1) "一键最优" else "一键下载", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -304,11 +332,10 @@ fun MovieDetailScreen(
     imageLoader: ImageLoader,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var detail by remember { mutableStateOf<MovieDetail?>(null) }
-    var detailHtml by remember { mutableStateOf<String?>(null) }
-    var showHtml by remember { mutableStateOf(false) }
 
     LaunchedEffect(movieId) {
         runCatching { api.getMovieDetail(movieId) }
@@ -320,7 +347,7 @@ fun MovieDetailScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(detail?.summary?.title ?: "影片详情", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(detail?.summary?.code?.ifBlank { detail?.summary?.title } ?: "影片详情", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -357,11 +384,21 @@ fun MovieDetailScreen(
             }
             item {
                 Text(d.summary.title, style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "来源: ${d.summary.sourceId} | ID: ${d.summary.externalId} | 状态: ${statusDisplayName(d.summary.downloadStatus)}",
+                    "番号: ${d.summary.code.ifBlank { d.summary.externalId }} | 日期: ${d.summary.releaseDate.ifBlank { "-" }} | 时长: ${d.summary.duration.ifBlank { "-" }}",
                     style = MaterialTheme.typography.bodySmall
                 )
+                Text(
+                    "片商: ${d.summary.studio.ifBlank { "-" }} | 评分: ${d.summary.rating.ifBlank { "-" }} | 状态: ${statusDisplayName(d.summary.downloadStatus)}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (d.summary.actors.isNotEmpty()) {
+                    Text("演员: ${d.summary.actors.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (d.summary.tags.isNotEmpty()) {
+                    Text("类别: ${d.summary.tags.joinToString(" · ")}", style = MaterialTheme.typography.bodySmall)
+                }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -380,37 +417,15 @@ fun MovieDetailScreen(
                     ) {
                         Text("一键推送最优磁力")
                     }
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            if (detailHtml == null) {
-                                runCatching { api.fetchDetailHtml(movieId) }
-                                    .onSuccess {
-                                        detailHtml = it
-                                        showHtml = true
-                                    }
-                                    .onFailure { snackbarHostState.showSnackbar(it.message ?: "暂无详情快照") }
-                            } else {
-                                showHtml = !showHtml
-                            }
+                    if (d.summary.detailUrl.isNotBlank()) {
+                        OutlinedButton(onClick = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(d.summary.detailUrl)))
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("打开原始页")
                         }
-                    }) {
-                        Text(if (showHtml) "收起本地详情快照" else "查看本地详情快照")
                     }
-                }
-            }
-            if (showHtml && detailHtml != null) {
-                item {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = false
-                                loadDataWithBaseURL(null, detailHtml!!, "text/html", "utf-8", null)
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(360.dp)
-                    )
                 }
             }
             item {
@@ -424,10 +439,15 @@ fun MovieDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(magnet.fileName.ifBlank { magnet.infoHash }, style = MaterialTheme.typography.titleSmall)
-                            if (magnet.sizeText.isNotBlank()) {
-                                Text("大小: ${magnet.sizeText} | 已推送 ${magnet.pushedCount} 次", style = MaterialTheme.typography.bodySmall)
+                            if (magnet.isRecommended) {
+                                Text(
+                                    "★ 一键默认最优",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
                             }
+                            Text(magnet.fileName.ifBlank { magnet.infoHash }, style = MaterialTheme.typography.titleSmall)
+                            Text("大小: ${magnet.sizeText.ifBlank { "-" }} | 已推送 ${magnet.pushedCount} 次", style = MaterialTheme.typography.bodySmall)
                             Text(magnet.magnetUri, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                         }
                         FilledTonalButton(onClick = {

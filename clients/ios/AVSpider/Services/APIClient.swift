@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum APIError: LocalizedError {
     case invalidUrl
@@ -12,6 +13,23 @@ enum APIError: LocalizedError {
         case .unauthorized: return "登录已过期，请重新登录"
         case .serverError(let msg): return msg
         }
+    }
+}
+
+final class CoverImageCache {
+    static let shared = CoverImageCache()
+    private let cache = NSCache<NSNumber, UIImage>()
+
+    private init() {
+        cache.countLimit = 200
+    }
+
+    func image(for movieId: Int) -> UIImage? {
+        cache.object(forKey: NSNumber(value: movieId))
+    }
+
+    func store(_ image: UIImage, for movieId: Int) {
+        cache.setObject(image, forKey: NSNumber(value: movieId))
     }
 }
 
@@ -69,11 +87,17 @@ final class APIClient: ObservableObject {
         return res.items
     }
 
-    func fetchMovies(sourceId: String?, keyword: String?) async throws -> [MovieSummary] {
+    func fetchMovies(
+        sourceId: String?,
+        keyword: String?,
+        viewed: String = "all",
+        page: Int = 1,
+        size: Int = 40
+    ) async throws -> MovieListResponse {
         var components = URLComponents()
         var queryItems = [
-            URLQueryItem(name: "page", value: "1"),
-            URLQueryItem(name: "size", value: "50")
+            URLQueryItem(name: "page", value: String(page)),
+            URLQueryItem(name: "size", value: String(size))
         ]
         if let sourceId, !sourceId.isEmpty {
             queryItems.append(URLQueryItem(name: "sourceId", value: sourceId))
@@ -81,28 +105,28 @@ final class APIClient: ObservableObject {
         if let keyword, !keyword.isEmpty {
             queryItems.append(URLQueryItem(name: "keyword", value: keyword))
         }
+        if viewed != "all" {
+            queryItems.append(URLQueryItem(name: "viewed", value: viewed))
+        }
         components.queryItems = queryItems
         let queryStr = components.percentEncodedQuery ?? ""
-        let res: MovieListResponse = try await requestJSON(path: "/api/movies?\(queryStr)")
-        return res.items
+        return try await requestJSON(path: "/api/movies?\(queryStr)")
     }
 
-    func fetchMovieDetail(id: Int) async throws -> MovieDetail {
-        try await requestJSON(path: "/api/movies/\(id)")
+    func fetchMovieDetail(id: Int, markViewed: Bool = true) async throws -> MovieDetail {
+        try await requestJSON(path: "/api/movies/\(id)?markViewed=\(markViewed ? "true" : "false")")
     }
 
-    func fetchCoverData(movieId: Int) async throws -> Data {
+    func fetchCoverImage(movieId: Int) async throws -> UIImage? {
+        if let cached = CoverImageCache.shared.image(for: movieId) {
+            return cached
+        }
         let req = try makeRequest(path: "/api/movies/\(movieId)/cover")
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp, data: data)
-        return data
-    }
-
-    func fetchDetailHTML(movieId: Int) async throws -> String {
-        let req = try makeRequest(path: "/api/movies/\(movieId)/detail-page")
-        let (data, resp) = try await session.data(for: req)
-        try validateHTTP(resp, data: data)
-        return String(data: data, encoding: .utf8) ?? ""
+        guard let image = UIImage(data: data) else { return nil }
+        CoverImageCache.shared.store(image, for: movieId)
+        return image
     }
 
     func pushDownload(movieId: Int, magnetId: Int? = nil) async throws -> DownloadTask {
@@ -110,6 +134,17 @@ final class APIClient: ObservableObject {
         if let magnetId { body["magnetId"] = magnetId }
         let bodyData = try JSONSerialization.data(withJSONObject: body)
         return try await requestJSON(path: "/api/downloads/push", method: "POST", body: bodyData)
+    }
+
+    func runScrape(sourceId: String) async throws -> ScrapeRunResponse {
+        let bodyData = try JSONSerialization.data(withJSONObject: [
+            "sourceId": sourceId,
+            "action": "list",
+            "page": 1,
+            "skipExisting": true,
+            "fetchDetails": true
+        ])
+        return try await requestJSON(path: "/api/scrape/run", method: "POST", body: bodyData)
     }
 
     func fetchDownloadHistory() async throws -> [DownloadTask] {
@@ -123,6 +158,7 @@ final class APIClient: ObservableObject {
         }
         var req = URLRequest(url: url)
         req.httpMethod = method
+        req.timeoutInterval = 45
         if !store.token.isEmpty {
             req.setValue("Bearer \(store.token)", forHTTPHeaderField: "Authorization")
         }

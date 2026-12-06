@@ -1,43 +1,43 @@
 import { useEffect, useState } from "react";
-import { fetchDetailPageHtml, getMovieDetail } from "../api";
+import { getMovieDetail } from "../api";
 import type { MovieDetail } from "../types";
 import { AuthCoverImage } from "./AuthCoverImage";
 
 interface Props {
   movieId: number;
   onClose: () => void;
+  onViewedChanged?: () => void;
   onPushDownload: (movieId: number, magnetId?: number) => Promise<void>;
   statusLabel: (status: string) => string;
 }
 
-export function MovieDetailModal({ movieId, onClose, onPushDownload, statusLabel }: Props) {
+export function MovieDetailModal({
+  movieId,
+  onClose,
+  onViewedChanged,
+  onPushDownload,
+  statusLabel,
+}: Props) {
   const [detail, setDetail] = useState<MovieDetail | null>(null);
-  const [snapshotHtml, setSnapshotHtml] = useState<string | null>(null);
-  const [showSnapshot, setShowSnapshot] = useState(false);
-  const [loadingSnapshot, setLoadingSnapshot] = useState(false);
   const [error, setError] = useState("");
 
+  const loadDetail = async () => {
+    try {
+      const d = await getMovieDetail(movieId);
+      setDetail(d);
+      onViewedChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "加载详情失败");
+    }
+  };
+
   useEffect(() => {
-    getMovieDetail(movieId)
-      .then(setDetail)
-      .catch((e) => setError(e instanceof Error ? e.message : "加载详情失败"));
+    loadDetail();
   }, [movieId]);
 
-  const handleLoadSnapshot = async () => {
-    if (snapshotHtml !== null) {
-      setShowSnapshot((prev) => !prev);
-      return;
-    }
-    setLoadingSnapshot(true);
-    try {
-      const html = await fetchDetailPageHtml(movieId);
-      setSnapshotHtml(html);
-      setShowSnapshot(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "加载本地详情页失败");
-    } finally {
-      setLoadingSnapshot(false);
-    }
+  const handlePush = async (magnetId?: number) => {
+    await onPushDownload(movieId, magnetId);
+    await loadDetail();
   };
 
   return (
@@ -47,11 +47,14 @@ export function MovieDetailModal({ movieId, onClose, onPushDownload, statusLabel
           <div>
             <h2 style={{ margin: 0, fontSize: 19 }}>{detail?.title || "加载中..."}</h2>
             {detail && (
-              <div style={{ color: "var(--muted)", fontSize: 13, marginTop: 4 }}>
-                来源：{detail.sourceId} · ID：{detail.externalId} · 状态：
-                <span className={`badge status-${detail.downloadStatus}`} style={{ marginLeft: 4 }}>
+              <div style={{ color: "var(--muted)", fontSize: 13, marginTop: 6, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                {detail.code && <span className="code-pill">{detail.code}</span>}
+                <span>来源：{detail.sourceId}</span>
+                {detail.rating && <span>评分：★ {detail.rating}</span>}
+                <span className={`badge status-${detail.downloadStatus}`}>
                   {statusLabel(detail.downloadStatus)}
                 </span>
+                {detail.isViewed && <span className="badge badge-viewed">已查看</span>}
               </div>
             )}
           </div>
@@ -63,83 +66,97 @@ export function MovieDetailModal({ movieId, onClose, onPushDownload, statusLabel
         {error && <div className="error-banner">{error}</div>}
 
         {detail && (
-          <>
-            <div className="detail-grid">
-              <div className="cover-box" style={{ borderRadius: 10, cursor: "default" }}>
-                <AuthCoverImage movieId={detail.id} alt={detail.title} />
-              </div>
-
-              <div>
-                <div className="tags-row" style={{ marginBottom: 12 }}>
-                  {detail.tags.map((t) => (
-                    <span key={t} className="tag-chip">
-                      {t}
-                    </span>
-                  ))}
-                </div>
-                <div style={{ fontSize: 13, color: "var(--muted)", marginBottom: 12 }}>
-                  <div>封面存储：{detail.hasLocalCover ? detail.coverLocalPath : "待拉取"}</div>
-                  <div>详情快照：{detail.hasLocalDetail ? detail.detailLocalPath : "暂无"}</div>
-                </div>
-
-                <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
-                  <button
-                    className="btn btn-primary"
-                    disabled={detail.magnets.length === 0}
-                    onClick={() => onPushDownload(detail.id)}
-                  >
-                    一键推送最优磁力
-                  </button>
-                  <button
-                    className="btn btn-secondary"
-                    onClick={handleLoadSnapshot}
-                    disabled={loadingSnapshot}
-                  >
-                    {loadingSnapshot
-                      ? "读取快照中..."
-                      : showSnapshot
-                      ? "收起本地详情页快照"
-                      : "查看本地详情页快照"}
-                  </button>
-                </div>
-
-                <h4 style={{ margin: "8px 0" }}>磁力链接列表 ({detail.magnets.length})</h4>
-                {detail.magnets.length === 0 ? (
-                  <p style={{ color: "var(--muted)", fontSize: 13 }}>暂无磁力链接</p>
-                ) : (
-                  detail.magnets.map((m) => (
-                    <div key={m.id} className="magnet-item">
-                      <div className="magnet-meta">
-                        <div style={{ fontWeight: 600, fontSize: 13 }}>
-                          {m.fileName || m.infoHash}{" "}
-                          {m.sizeText && <span style={{ color: "#93c5fd" }}>({m.sizeText})</span>}
-                        </div>
-                        <div className="magnet-uri">{m.magnetUri}</div>
-                        <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                          已推送次数：{m.pushedCount}
-                        </div>
-                      </div>
-                      <button
-                        className="btn btn-primary btn-sm"
-                        onClick={() => onPushDownload(detail.id, m.id)}
-                      >
-                        推送下载
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
+          <div className="detail-grid">
+            <div className="cover-box" style={{ borderRadius: 12, cursor: "default" }}>
+              <AuthCoverImage movieId={detail.id} alt={detail.title} />
             </div>
 
-            {showSnapshot && snapshotHtml !== null && (
-              <iframe
-                title="本地详情页快照"
-                className="snapshot-frame"
-                sandbox="allow-same-origin"
-                srcDoc={snapshotHtml}
-              />
-            )}
-          </>
+            <div>
+              <div className="meta-grid">
+                <div><span>番号</span><strong>{detail.code || detail.externalId}</strong></div>
+                <div><span>日期</span><strong>{detail.releaseDate || "-"}</strong></div>
+                <div><span>时长</span><strong>{detail.duration || "-"}</strong></div>
+                <div><span>片商</span><strong>{detail.studio || "-"}</strong></div>
+              </div>
+
+              {detail.actors.length > 0 && (
+                <div style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>演员</div>
+                  <div className="tags-row">
+                    {detail.actors.map((a) => (
+                      <span key={a} className="tag-chip actor-chip">
+                        {a}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {detail.tags.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>类别标签</div>
+                  <div className="tags-row">
+                    {detail.tags.map((t) => (
+                      <span key={t} className="tag-chip">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={detail.magnets.length === 0}
+                  onClick={() => handlePush(undefined)}
+                >
+                  一键推送最优磁力
+                </button>
+                {detail.detailUrl && (
+                  <a
+                    className="btn btn-secondary"
+                    href={detail.detailUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ textDecoration: "none" }}
+                  >
+                    打开原始详情页 ↗
+                  </a>
+                )}
+              </div>
+
+              <h4 style={{ margin: "8px 0" }}>磁力链接列表 ({detail.magnets.length})</h4>
+              {detail.magnets.length === 0 ? (
+                <p style={{ color: "var(--muted)", fontSize: 13 }}>暂无磁力链接</p>
+              ) : (
+                detail.magnets.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`magnet-item ${m.isRecommended ? "magnet-recommended" : ""}`}
+                  >
+                    <div className="magnet-meta">
+                      <div style={{ fontWeight: 600, fontSize: 13, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                        <span>{m.fileName || m.infoHash}</span>
+                        {m.sizeText && <span style={{ color: "#93c5fd" }}>({m.sizeText})</span>}
+                        {m.isRecommended && <span className="badge badge-recommend">★ 一键默认最优</span>}
+                        {m.pushedCount > 0 && (
+                          <span className="badge status-completed">已推送 {m.pushedCount} 次</span>
+                        )}
+                      </div>
+                      <div className="magnet-uri">{m.magnetUri}</div>
+                    </div>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handlePush(m.id)}
+                    >
+                      选择下载
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         )}
       </div>
     </div>

@@ -14,6 +14,7 @@ from .services.download_service import DownloadService
 from .services.movie_service import MovieService
 from .services.network_service import NetworkService
 from .services.plugin_manager import PluginManager
+from .services.scheduler_service import ScrapeScheduler
 from .services.storage_service import StorageService
 
 
@@ -29,6 +30,7 @@ class AppContainer:
     plugins: PluginManager
     movies: MovieService
     downloads: DownloadService
+    scheduler: ScrapeScheduler
 
 
 def create_container(settings: Settings | None = None) -> AppContainer:
@@ -40,6 +42,7 @@ def create_container(settings: Settings | None = None) -> AppContainer:
     plugins = PluginManager(db, cfg)
     movies = MovieService(db, storage, network, plugins)
     downloads = DownloadService(db, plugins, network)
+    scheduler = ScrapeScheduler(network, movies)
     return AppContainer(
         settings=cfg,
         db=db,
@@ -49,6 +52,7 @@ def create_container(settings: Settings | None = None) -> AppContainer:
         plugins=plugins,
         movies=movies,
         downloads=downloads,
+        scheduler=scheduler,
     )
 
 

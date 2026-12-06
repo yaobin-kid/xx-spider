@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,13 +18,23 @@ from .routers import auth, downloads, movies, settings as settings_router
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
     """Construct and configure the FastAPI application instance."""
+    container = create_container(custom_settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if container.settings.enable_scheduler:
+            container.scheduler.start()
+        try:
+            yield
+        finally:
+            await container.scheduler.stop()
+
     app = FastAPI(
         title="AVSpider Core Server",
         version="2.0.0",
         description="跨平台私有影视聚合与一键下载系统后端服务",
+        lifespan=lifespan,
     )
-
-    container = create_container(custom_settings)
     app.state.container = container
 
     app.add_middleware(

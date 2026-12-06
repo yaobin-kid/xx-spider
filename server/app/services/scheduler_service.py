@@ -1,0 +1,100 @@
+"""Daily background auto-scraping scheduler."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+
+from .movie_service import MovieService
+from .network_service import NetworkService
+
+logger = logging.getLogger(__name__)
+
+
+class ScrapeScheduler:
+    """Runs daily automated scraping at configured local HH:MM time."""
+
+    def __init__(self, network: NetworkService, movies: MovieService) -> None:
+        self.network = network
+        self.movies = movies
+        self._task: asyncio.Task[None] | None = None
+        self._stop_event = asyncio.Event()
+        self._running_scrape = False
+
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._stop_event.clear()
+            self._task = asyncio.create_task(self._loop(), name="avspider-daily-scheduler")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    async def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                await self.check_and_run_once()
+            except Exception as exc:
+                logger.warning("定时采集检查异常: %s", exc)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=30.0)
+            except asyncio.TimeoutError:
+                continue
+
+    async def check_and_run_once(self) -> bool:
+        """Run scheduled scrape if enabled, past configured HH:MM today, and not yet run today."""
+        if self._running_scrape:
+            return False
+        raw = self.network.get_raw_settings()
+        if not raw.get("autoScrapeEnabled", True):
+            return False
+
+        target_hhmm = str(raw.get("autoScrapeTime") or "03:00").strip()
+        now_local = datetime.now()
+        today_str = now_local.strftime("%Y-%m-%d")
+        now_hhmm = now_local.strftime("%H:%M")
+
+        last_at = str(raw.get("lastAutoScrapeAt") or "")
+        if last_at:
+            try:
+                last_local = datetime.fromisoformat(last_at).astimezone().strftime("%Y-%m-%d")
+                if last_local == today_str:
+                    return False
+            except Exception:
+                pass
+
+        if now_hhmm < target_hhmm:
+            return False
+
+        source_id = str(raw.get("autoScrapeSourceId") or "javdb").strip()
+        pages = max(1, int(raw.get("autoScrapePages") or 5))
+        self._running_scrape = True
+        try:
+            res = await self.movies.run_scrape(
+                source_id=source_id,
+                action="list",
+                page=1,
+                pages=pages,
+                fetch_details=True,
+                skip_existing=True,
+            )
+            msg = (
+                f"定时采集完成({source_id}, {pages}页): 新增 {res.get('savedCount', 0)} 部，"
+                f"跳过已入库 {res.get('skippedCount', 0)} 部"
+            )
+            self.network.record_auto_scrape_result(msg)
+            logger.info(msg)
+            return True
+        except Exception as exc:
+            self.network.record_auto_scrape_result(f"定时采集失败({source_id}): {exc}")
+            logger.warning("定时采集失败 %s: %s", source_id, exc)
+            return False
+        finally:
+            self._running_scrape = False

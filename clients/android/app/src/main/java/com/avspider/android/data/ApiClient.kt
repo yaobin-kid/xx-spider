@@ -94,11 +94,12 @@ class ApiClient(
         }
     }
 
-    suspend fun listMovies(sourceId: String?, keyword: String?): List<MovieSummary> =
+    suspend fun listMovies(sourceId: String?, keyword: String?, viewed: String = "all"): List<MovieSummary> =
         withContext(Dispatchers.IO) {
             val params = buildList {
                 if (!sourceId.isNullOrBlank()) add("sourceId=${URLEncoder.encode(sourceId, "UTF-8")}")
                 if (!keyword.isNullOrBlank()) add("keyword=${URLEncoder.encode(keyword, "UTF-8")}")
+                if (viewed != "all") add("viewed=$viewed")
                 add("page=1")
                 add("size=50")
             }.joinToString("&")
@@ -127,27 +128,13 @@ class ApiClient(
                         fileName = m.optString("fileName"),
                         sizeText = m.optString("sizeText"),
                         sizeBytes = m.optLong("sizeBytes"),
-                        pushedCount = m.optInt("pushedCount")
+                        pushedCount = m.optInt("pushedCount"),
+                        isRecommended = m.optBoolean("isRecommended", false)
                     )
                 )
             }
         }
         MovieDetail(summary, magnets)
-    }
-
-    suspend fun fetchDetailHtml(movieId: Long): String = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("${store.serverUrl}/api/movies/$movieId/detail-page")
-            .get()
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (resp.code == 401) throw UnauthorizedException("登录已过期")
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("暂无本地详情页快照 (${resp.code})")
-            }
-            text
-        }
     }
 
     suspend fun pushDownload(movieId: Long, magnetId: Long? = null): DownloadTaskItem =
@@ -200,15 +187,27 @@ class ApiClient(
         val tags = buildList {
             for (i in 0 until tagsArr.length()) add(tagsArr.optString(i))
         }
+        val actorsArr = obj.optJSONArray("actors") ?: JSONArray()
+        val actors = buildList {
+            for (i in 0 until actorsArr.length()) add(actorsArr.optString(i))
+        }
         return MovieSummary(
             id = obj.getLong("id"),
             sourceId = obj.getString("sourceId"),
             externalId = obj.getString("externalId"),
             title = obj.getString("title"),
+            code = obj.optString("code"),
+            releaseDate = obj.optString("releaseDate"),
+            duration = obj.optString("duration"),
+            studio = obj.optString("studio"),
+            rating = obj.optString("rating"),
+            ratingScore = obj.optDouble("ratingScore", 0.0),
+            actors = actors,
             detailUrl = obj.optString("detailUrl"),
             coverUrl = obj.optString("coverUrl"),
             hasLocalCover = obj.optBoolean("hasLocalCover"),
-            hasLocalDetail = obj.optBoolean("hasLocalDetail"),
+            hasMagnet = obj.optBoolean("hasMagnet", obj.optInt("magnetCount", 0) > 0),
+            isViewed = obj.optBoolean("isViewed", false),
             tags = tags,
             downloadStatus = obj.optString("downloadStatus", "not_downloaded"),
             magnetCount = obj.optInt("magnetCount", 0)

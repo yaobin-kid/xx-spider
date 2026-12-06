@@ -6,13 +6,16 @@ struct AVSpiderApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if api.isAuthenticated {
-                MovieFeedView()
-                    .environmentObject(api)
-            } else {
-                LoginView()
-                    .environmentObject(api)
+            Group {
+                if api.isAuthenticated {
+                    MovieFeedView()
+                        .environmentObject(api)
+                } else {
+                    LoginView()
+                        .environmentObject(api)
+                }
             }
+            .preferredColorScheme(.dark)
         }
     }
 }

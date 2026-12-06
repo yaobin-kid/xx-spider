@@ -4,7 +4,9 @@ import type {
   LoginResponse,
   MovieDetail,
   MovieListResponse,
+  MovieSummary,
   NetworkSettings,
+  NetworkTestResult,
   PluginItem,
   UserInfo,
 } from "./types";
@@ -105,6 +107,7 @@ export function listMovies(params: {
   sourceId?: string;
   keyword?: string;
   status?: string;
+  viewed?: string;
   page?: number;
   size?: number;
 }): Promise<MovieListResponse> {
@@ -112,6 +115,7 @@ export function listMovies(params: {
   if (params.sourceId) sp.set("sourceId", params.sourceId);
   if (params.keyword) sp.set("keyword", params.keyword);
   if (params.status) sp.set("status", params.status);
+  if (params.viewed && params.viewed !== "all") sp.set("viewed", params.viewed);
   sp.set("page", String(params.page ?? 1));
   sp.set("size", String(params.size ?? 24));
   return request<MovieListResponse>(`/api/movies?${sp.toString()}`);
@@ -119,6 +123,13 @@ export function listMovies(params: {
 
 export function getMovieDetail(id: number): Promise<MovieDetail> {
   return request<MovieDetail>(`/api/movies/${id}`);
+}
+
+export function markMovieViewed(id: number, viewed: boolean): Promise<MovieSummary> {
+  return request<MovieSummary>(`/api/movies/${id}/viewed`, {
+    method: "POST",
+    body: JSON.stringify({ viewed }),
+  });
 }
 
 export async function fetchCoverBlobUrl(movieId: number): Promise<string> {
@@ -129,23 +140,6 @@ export async function fetchCoverBlobUrl(movieId: number): Promise<string> {
   if (!resp.ok) throw new Error("cover unavailable");
   const blob = await resp.blob();
   return URL.createObjectURL(blob);
-}
-
-export async function fetchDetailPageHtml(movieId: number): Promise<string> {
-  const token = getSavedToken();
-  const resp = await fetch(buildUrl(`/api/movies/${movieId}/detail-page`), {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  if (resp.status === 401) {
-    setSavedToken("");
-    onUnauthorizedHandler?.();
-    throw new Error("未登录");
-  }
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => ({}));
-    throw new Error(err.detail || "暂无本地详情页快照");
-  }
-  return resp.text();
 }
 
 export function pushDownload(payload: {
@@ -174,6 +168,20 @@ export function updateNetworkSettings(payload: NetworkSettings): Promise<Network
   });
 }
 
+export function testProxyConnection(proxyUrl?: string): Promise<NetworkTestResult> {
+  return request<NetworkTestResult>("/api/settings/network/test-proxy", {
+    method: "POST",
+    body: JSON.stringify({ proxyUrl: proxyUrl || null }),
+  });
+}
+
+export function testFlareSolverrConnection(solverUrl?: string): Promise<NetworkTestResult> {
+  return request<NetworkTestResult>("/api/settings/network/test-flaresolverr", {
+    method: "POST",
+    body: JSON.stringify({ solverUrl: solverUrl || null }),
+  });
+}
+
 export function listPlugins(): Promise<{ items: PluginItem[] }> {
   return request<{ items: PluginItem[] }>("/api/plugins");
 }
@@ -193,7 +201,9 @@ export function runScrape(payload: {
   sourceId: string;
   keyword?: string;
   page?: number;
-}): Promise<{ savedCount: number; errors: string[] }> {
+  pages?: number;
+  skipExisting?: boolean;
+}): Promise<{ savedCount: number; skippedCount?: number; errors: string[] }> {
   return request("/api/scrape/run", {
     method: "POST",
     body: JSON.stringify({
@@ -201,6 +211,8 @@ export function runScrape(payload: {
       action: "list",
       keyword: payload.keyword || "",
       page: payload.page ?? 1,
+      pages: payload.pages,
+      skipExisting: payload.skipExisting ?? true,
       fetchDetails: true,
     }),
   });

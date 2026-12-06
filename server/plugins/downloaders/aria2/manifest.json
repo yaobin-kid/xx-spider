@@ -11,5 +11,10 @@
       "rpcSecret": "",
       "timeoutSec": 15
     }
-  }
+  },
+  "configSchema": [
+    { "key": "endpoint", "label": "JSON-RPC 地址", "type": "text", "placeholder": "http://127.0.0.1:6800/jsonrpc" },
+    { "key": "extra.rpcSecret", "label": "RPC 密钥", "type": "password", "placeholder": "******" },
+    { "key": "extra.timeoutSec", "label": "请求超时（秒）", "type": "number", "placeholder": "15" }
+  ]
 }

@@ -1,4 +1,4 @@
-"""Network proxy, Cloudflare bypass, and plugin configuration endpoints."""
+"""Network proxy, Cloudflare bypass, connectivity diagnostics, and plugin endpoints."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..deps import AppContainer, get_container, get_current_user
-from ..models import PluginUpdatePayload, ScrapeRunRequest, UserInfo
+from ..models import NetworkTestRequest, PluginUpdatePayload, ScrapeRunRequest, UserInfo
 from ..services.plugin_manager import PluginError
 
 router = APIRouter(prefix="/api", tags=["settings-plugins"])
@@ -31,6 +31,27 @@ def update_network_settings(
         return container.network.update_settings(payload)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/settings/network/test-proxy")
+async def test_proxy(
+    payload: NetworkTestRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.network.test_proxy(
+        proxy_url=payload.proxyUrl,
+        test_url=payload.testUrl,
+    )
+
+
+@router.post("/settings/network/test-flaresolverr")
+async def test_flaresolverr(
+    payload: NetworkTestRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await container.network.test_flaresolverr(solver_url=payload.solverUrl)
 
 
 @router.get("/plugins")
@@ -76,8 +97,10 @@ async def run_scrape(
             category=payload.category,
             keyword=payload.keyword,
             page=payload.page,
+            pages=payload.pages,
             external_id=payload.externalId,
             fetch_details=payload.fetchDetails,
+            skip_existing=payload.skipExisting,
         )
     except PluginError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
