@@ -5,7 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..deps import AppContainer, get_container, get_current_user
-from ..models import DownloadHistoryResponse, DownloadPushRequest, DownloadTaskOut, UserInfo
+from ..models import (
+    DownloadHistoryResponse,
+    DownloadPurgeResponse,
+    DownloadPushRequest,
+    DownloadTaskOut,
+    UserInfo,
+)
 from ..services.plugin_manager import PluginError
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
@@ -40,3 +46,11 @@ def download_history(
         page=page,
         size=size,
     )
+
+
+@router.delete("/history/failed", response_model=DownloadPurgeResponse)
+def purge_failed_history(
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> DownloadPurgeResponse:
+    return DownloadPurgeResponse(deleted=container.downloads.purge_failed())

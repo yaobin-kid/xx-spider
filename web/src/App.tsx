@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import {
+  clearFailedDownloads,
   getMe,
   getSavedServerUrl,
   getSavedToken,
@@ -92,6 +93,18 @@ export function App() {
   const refreshHistory = async () => {
     const res = await listDownloadHistory();
     setHistory(res.items);
+  };
+
+  const handleClearFailed = async () => {
+    if (!window.confirm("确定清除所有失败的下载记录吗？该操作不可撤销。")) return;
+    try {
+      const res = await clearFailedDownloads();
+      await refreshHistory();
+      await refreshMovies();
+      showToast(`已清除 ${res.deleted} 条失败记录`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "清除失败记录失败");
+    }
   };
 
   useEffect(() => {
@@ -331,11 +344,20 @@ export function App() {
 
         {tab === "downloads" && (
           <div className="panel-card table-wrap">
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12, gap: 8 }}>
               <h3 style={{ margin: 0 }}>下载推送历史</h3>
-              <button className="btn btn-secondary btn-sm" onClick={refreshHistory}>
-                刷新
-              </button>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  className="btn btn-danger btn-sm"
+                  disabled={!history.some((t) => t.status === "failed")}
+                  onClick={handleClearFailed}
+                >
+                  清除失败记录
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={refreshHistory}>
+                  刷新
+                </button>
+              </div>
             </div>
             <table>
               <thead>

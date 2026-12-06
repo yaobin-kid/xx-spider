@@ -111,6 +111,10 @@ struct ScrapeRunResponse: Codable {
     let detailFailedCount: Int?
 }
 
+struct DownloadPurgeResponse: Codable {
+    let deleted: Int
+}
+
 func statusDisplayName(_ status: String) -> String {
     switch status {
     case "not_downloaded": return "未下载"

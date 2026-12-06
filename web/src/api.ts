@@ -157,6 +157,10 @@ export function listDownloadHistory(page = 1, size = 30): Promise<DownloadHistor
   return request<DownloadHistoryResponse>(`/api/downloads/history?page=${page}&size=${size}`);
 }
 
+export function clearFailedDownloads(): Promise<{ deleted: number }> {
+  return request<{ deleted: number }>("/api/downloads/history/failed", { method: "DELETE" });
+}
+
 export function getNetworkSettings(): Promise<NetworkSettings> {
   return request<NetworkSettings>("/api/settings/network");
 }

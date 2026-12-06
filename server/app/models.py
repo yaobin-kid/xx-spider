@@ -115,6 +115,10 @@ class DownloadHistoryResponse(BaseModel):
     size: int
 
 
+class DownloadPurgeResponse(BaseModel):
+    deleted: int
+
+
 class CfBypassConfig(BaseModel):
     enabled: bool = False
     solverUrl: str = ""

@@ -219,6 +219,25 @@ class DownloadService:
             updatedAt=done_at,
         )
 
+    def purge_failed(self) -> int:
+        """Delete all failed download tasks and reset related movie statuses."""
+        with self.db.session() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT movie_id FROM download_tasks WHERE status = 'failed'"
+            ).fetchall()
+            cur = conn.execute("DELETE FROM download_tasks WHERE status = 'failed'")
+            deleted = max(int(cur.rowcount or 0), 0)
+            now = utc_now_iso()
+            for row in rows:
+                conn.execute(
+                    """
+                    UPDATE movies SET download_status = 'not_downloaded', updated_at = ?
+                    WHERE id = ? AND download_status = 'failed'
+                    """,
+                    (now, int(row["movie_id"])),
+                )
+        return deleted
+
     def list_history(
         self,
         *,

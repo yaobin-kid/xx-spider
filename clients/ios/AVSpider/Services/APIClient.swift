@@ -153,6 +153,14 @@ final class APIClient: ObservableObject {
         return res.items
     }
 
+    func clearFailedDownloads() async throws -> Int {
+        let res: DownloadPurgeResponse = try await requestJSON(
+            path: "/api/downloads/history/failed",
+            method: "DELETE"
+        )
+        return res.deleted
+    }
+
     private func makeRequest(path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
         guard let url = URL(string: "\(store.serverUrl)\(path)") else {
             throw APIError.invalidUrl

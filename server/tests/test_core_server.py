@@ -16,6 +16,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from server.app.config import Settings
+from server.app.db import utc_now_iso
 from server.app.main import create_app
 
 
@@ -200,6 +201,32 @@ def test_scrape_persistence_cover_detail_and_download_dedup(test_client: TestCli
     hist = test_client.get("/api/downloads/history", headers=headers)
     assert hist.status_code == 200
     assert hist.json()["total"] == 2
+
+    # 4.1 Purge failed history in one shot and reset related movie status
+    db = test_client.app.state.container.db
+    with db.session() as conn:
+        magnet_row = conn.execute(
+            "SELECT id, info_hash FROM magnets WHERE movie_id = ? ORDER BY id LIMIT 1",
+            (movie_id,),
+        ).fetchone()
+        now = utc_now_iso()
+        conn.execute(
+            """
+            INSERT INTO download_tasks (
+                id, movie_id, magnet_id, info_hash, downloader_id,
+                external_task_id, status, message, created_at, updated_at
+            ) VALUES ('task_failed_test', ?, ?, ?, 'mock_downloader', '', 'failed', '模拟失败', ?, ?)
+            """,
+            (movie_id, magnet_row["id"], magnet_row["info_hash"], now, now),
+        )
+        conn.execute("UPDATE movies SET download_status = 'failed' WHERE id = ?", (movie_id,))
+
+    purge = test_client.delete("/api/downloads/history/failed", headers=headers)
+    assert purge.status_code == 200
+    assert purge.json()["deleted"] == 1
+    assert test_client.get("/api/downloads/history", headers=headers).json()["total"] == 2
+    reset_movie = test_client.get(f"/api/movies/{movie_id}", headers=headers).json()
+    assert reset_movie["downloadStatus"] == "not_downloaded"
 
     # 5. Browser ingest endpoint
     ingest = test_client.post(
