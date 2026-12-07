@@ -6,7 +6,48 @@ import {
   testCustomList,
   updateCustomSource,
 } from "../api";
-import type { CustomDefinition, CustomSource, CustomTestResult, FieldRule } from "../types";
+import type {
+  CustomDefinition,
+  CustomSource,
+  CustomTestResult,
+  FieldRule,
+  MagnetVar,
+} from "../types";
+
+const BUILTIN_MAGNET_VARS = new Set(["detailUrl", "externalId", "code", "title", "baseUrl"]);
+
+/** 扫描详情 HTML 里的 var/let/const 与隐藏 input，方便用户发现可用参数。 */
+function scanDetailParams(html: string): Array<{ name: string; value: string }> {
+  const found = new Map<string, string>();
+  const jsPattern = /(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*['"]?([^'";\n]+?)['"]?\s*;/g;
+  let match: RegExpExecArray | null;
+  while ((match = jsPattern.exec(html)) !== null) {
+    const name = match[1];
+    const value = match[2].trim();
+    if (!value || value.length > 120) continue;
+    if (!found.has(name)) found.set(name, value);
+  }
+  const inputPattern = /<input[^>]*name=["']([\w-]+)["'][^>]*value=["']([^"']*)["'][^>]*>/gi;
+  while ((match = inputPattern.exec(html)) !== null) {
+    if (!found.has(match[1])) found.set(match[1], match[2]);
+  }
+  return Array.from(found.entries())
+    .slice(0, 40)
+    .map(([name, value]) => ({ name, value }));
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseMagnetVars(text: string): MagnetVar[] | null {
+  try {
+    const parsed = JSON.parse(text || "[]");
+    return Array.isArray(parsed) ? (parsed as MagnetVar[]) : null;
+  } catch {
+    return null;
+  }
+}
 
 interface Props {
   onToast: (msg: string) => void;
@@ -122,7 +163,8 @@ export function ScraperGuide() {
             选择“AJAX HTML 片段”或“JSON 数据”，填写接口地址模板（如{" "}
             <code>https://site.com/ajax.php?gid={"{"}gid{"}"}&amp;uc=1</code>
             ），并在“接口参数变量”里用 JSON 定义 <code>gid</code> 怎么来
-            （从详情 HTML 正则提取、引用列表字段、固定值或随机数）。点“测试磁力规则”确认能拿到{" "}
+            （从详情 HTML 正则提取、引用列表字段、固定值或随机数）。第 4 步可点“抓取详情页并扫描参数”
+            自动列出页面里可用的参数，再点“按接口地址生成变量”一键生成。点“测试磁力规则”确认能拿到{" "}
             <code>magnet:</code> 链接。
           </p>
         </li>
@@ -359,6 +401,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const [listResult, setListResult] = useState<CustomTestResult | null>(null);
   const [detailResult, setDetailResult] = useState<CustomTestResult | null>(null);
   const [htmlPreview, setHtmlPreview] = useState("");
+  const [detectedVars, setDetectedVars] = useState<Array<{ name: string; value: string }>>([]);
   const [detailUrl, setDetailUrl] = useState("");
   const [varsText, setVarsText] = useState(
     JSON.stringify(
@@ -437,13 +480,25 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     }
 }
 
+  const currentDefinition = (): CustomDefinition => {
+    const vars = parseMagnetVars(varsText);
+    if (!vars) return definition;
+    return {
+      ...definition,
+      detail: {
+        ...definition.detail,
+        magnets: { ...definition.detail.magnets, vars },
+      },
+    };
+  };
+
   const handleTestDetail = async () => {
     setBusy(true);
     try {
       const targetDetailUrl =
         detailUrl || (listResult?.items?.[0]?.detailUrl as string | undefined) || "";
       const listItem = (listResult?.items?.[0] as Record<string, unknown>) || {};
-      const res = await testCustomDetail(definition, targetDetailUrl, listItem);
+      const res = await testCustomDetail(currentDefinition(), targetDetailUrl, listItem);
       setDetailResult(res);
       onToast(res.message);
     } catch (e) {
@@ -451,6 +506,67 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleScanDetailParams = async () => {
+    const target =
+      detailUrl.trim() || ((listResult?.items?.[0]?.detailUrl as string | undefined) || "");
+    if (!target) {
+      onToast("请先在“详情页规则”里填写详情 URL，或先测试列表规则");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetchCustomHtml(target, definition);
+      if (!res.ok) {
+        onToast(res.message);
+        return;
+      }
+      setHtmlPreview(res.html);
+      const found = scanDetailParams(res.html);
+      setDetectedVars(found);
+      onToast(
+        found.length
+          ? `在详情 HTML 中识别到 ${found.length} 个参数，可点“按接口参数生成变量”`
+          : "未识别到 var/const 形式的参数，请在 HTML 里手动搜索 gid、img 等关键字"
+      );
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "抓取失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGenerateVars = () => {
+    const template = definition.detail.magnets.request.urlTemplate;
+    const names = Array.from(
+      new Set(Array.from(template.matchAll(/\{([A-Za-z_][\w-]*)\}/g)).map((m) => m[1]))
+    );
+    const custom = names.filter((n) => !BUILTIN_MAGNET_VARS.has(n));
+    if (custom.length === 0) {
+      onToast("接口地址模板里没有需要定义的自定义 {参数}");
+      return;
+    }
+    const existing = parseMagnetVars(varsText) || definition.detail.magnets.vars || [];
+    const byName = new Map(existing.map((v) => [v.name, v]));
+    for (const name of custom) {
+      if (byName.has(name)) continue;
+      if (name === "floor") {
+        byName.set(name, { name, source: "random", min: 1, max: 1000 });
+        continue;
+      }
+      if (name === "page") {
+        byName.set(name, { name, source: "fixed", value: 1 });
+        continue;
+      }
+      byName.set(name, {
+        name,
+        source: "detail-html",
+        regex: `${escapeRegExp(name)}\\s*=\\s*['"]?([^'";\\s]+)`,
+      });
+    }
+    setVarsText(JSON.stringify(Array.from(byName.values()), null, 2));
+    onToast(`已按接口地址生成 ${custom.length} 个参数变量，请测试磁力规则`);
   };
 
   const handleSave = async () => {
@@ -776,6 +892,136 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
 
       {step === 3 && (
         <>
+          <div className="magnet-help">
+            <h5>磁力获取方式怎么选？</h5>
+            <ul>
+              <li>
+                <b>详情页 HTML</b>：磁力链接直接写在详情页里，用选择器从当前页面抓。
+              </li>
+              <li>
+                <b>AJAX HTML 片段</b>：详情页加载后再请求一个接口，接口返回一段 HTML
+                表格（常见；需要填接口地址和参数）。
+              </li>
+              <li>
+                <b>JSON 数据</b>：接口直接返回 JSON，用字段路径取磁力（如{" "}
+                <code>data.list[0].magnet</code>）。
+              </li>
+            </ul>
+
+            <h5>接口地址里的参数从哪里来？</h5>
+            <p>
+              接口地址里用花括号写参数，例如{" "}
+              <code>.../ajax.php?gid={"{"}gid{"}"}&amp;uc={"{"}uc{"}"}&amp;floor={"{"}floor{"}"}</code>
+              ，然后在“接口参数变量”里为每个参数指定来源：
+            </p>
+            <table className="magnet-vars-table">
+              <thead>
+                <tr>
+                  <th>source</th>
+                  <th>含义</th>
+                  <th>示例</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <code>detail-html</code>
+                  </td>
+                  <td>用正则从详情 HTML 里截取</td>
+                  <td>
+                    name=gid，regex=<code>gid\s*=\s*(\d+)</code>
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <code>detail-field</code>
+                  </td>
+                  <td>引用已配置的详情字段</td>
+                  <td>field=coverUrl</td>
+                </tr>
+                <tr>
+                  <td>
+                    <code>list-field</code>
+                  </td>
+                  <td>引用列表条目的字段</td>
+                  <td>field=code</td>
+                </tr>
+                <tr>
+                  <td>
+                    <code>fixed</code>
+                  </td>
+                  <td>固定值</td>
+                  <td>value=1</td>
+                </tr>
+                <tr>
+                  <td>
+                    <code>random</code>
+                  </td>
+                  <td>随机整数</td>
+                  <td>min=1, max=1000</td>
+                </tr>
+                <tr>
+                  <td>
+                    <code>now</code>
+                  </td>
+                  <td>当前日期/时间</td>
+                  <td>value=%Y-%m-%d</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <p>
+              内置变量可直接在地址里使用，不用定义：
+              <code>{"{detailUrl}"}</code> 详情页地址、<code>{"{externalId}"}</code> 标识、
+              <code>{"{code}"}</code> 番号、<code>{"{title}"}</code> 标题、
+              <code>{"{baseUrl}"}</code> 站点根地址。
+            </p>
+            <p className="help-warn">
+              怎么知道接口有哪些参数？打开详情页源码，搜索接口名或参数名（如 gid、img、uc），
+              它们通常写在 <code>var gid = 12561856971;</code>、<code>data-id="..."</code>{" "}
+              或某个链接的 href 里。
+            </p>
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0" }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busy}
+                onClick={handleScanDetailParams}
+              >
+                抓取详情页并扫描参数
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleGenerateVars}
+              >
+                按接口地址生成变量
+              </button>
+            </div>
+
+            {detectedVars.length > 0 && (
+              <div className="detected-vars">
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>在详情 HTML 中发现：</span>
+                {detectedVars.map((item) => (
+                  <span className="param-chip" key={item.name} title={item.value}>
+                    {item.name} = {item.value.length > 32 ? `${item.value.slice(0, 32)}…` : item.value}
+                  </span>
+                ))}
+              </div>
+            )}
+            {htmlPreview && (
+              <details style={{ marginTop: 8 }}>
+                <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--primary)" }}>
+                  查看最近抓取的 HTML（便于搜索参数）
+                </summary>
+                <div className="preview-box" style={{ marginTop: 6 }}>
+                  {htmlPreview.slice(0, 20000)}
+                </div>
+              </details>
+            )}
+          </div>
+
           <div className="form-grid">
             <div className="field">
               <label>磁力获取方式</label>
