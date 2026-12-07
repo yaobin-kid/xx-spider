@@ -55,6 +55,123 @@ struct FlowLayout: Layout {
     }
 }
 
+/// 全屏封面查看器：支持双指缩放、拖动查看细节、双击还原/放大。
+struct ZoomableCoverView: View {
+    let image: UIImage
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var scale: CGFloat = 1
+    @State private var baseScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var baseOffset: CGSize = .zero
+
+    private let maxScale: CGFloat = 5
+
+    var body: some View {
+        GeometryReader { geo in
+            let fitted = fittedSize(in: geo.size)
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .gesture(magnificationGesture(in: geo.size, fitted: fitted))
+                    .simultaneousGesture(dragGesture(in: geo.size, fitted: fitted))
+                    .onTapGesture(count: 2) { toggleZoom() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .background(Color.black.ignoresSafeArea())
+        .overlay(alignment: .topTrailing) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(16)
+            }
+        }
+        .statusBarHidden(true)
+    }
+
+    private func fittedSize(in container: CGSize) -> CGSize {
+        guard image.size.width > 0, image.size.height > 0,
+              container.width > 0, container.height > 0 else {
+            return container
+        }
+        let imageAspect = image.size.width / image.size.height
+        let containerAspect = container.width / container.height
+        if imageAspect > containerAspect {
+            return CGSize(width: container.width, height: container.width / imageAspect)
+        }
+        return CGSize(width: container.height * imageAspect, height: container.height)
+    }
+
+    private func clamp(_ proposed: CGSize, in container: CGSize, fitted: CGSize) -> CGSize {
+        let maxX = max((fitted.width * scale - container.width) / 2, 0)
+        let maxY = max((fitted.height * scale - container.height) / 2, 0)
+        return CGSize(
+            width: min(max(proposed.width, -maxX), maxX),
+            height: min(max(proposed.height, -maxY), maxY)
+        )
+    }
+
+    private func magnificationGesture(in container: CGSize, fitted: CGSize) -> some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                scale = min(max(baseScale * value, 1), maxScale)
+                offset = clamp(offset, in: container, fitted: fitted)
+            }
+            .onEnded { _ in
+                baseScale = scale
+                if scale <= 1.02 {
+                    scale = 1
+                    baseScale = 1
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        offset = .zero
+                    }
+                    baseOffset = .zero
+                }
+            }
+    }
+
+    private func dragGesture(in container: CGSize, fitted: CGSize) -> some Gesture {
+        DragGesture()
+            .onChanged { value in
+                guard scale > 1.02 else { return }
+                let proposed = CGSize(
+                    width: baseOffset.width + value.translation.width,
+                    height: baseOffset.height + value.translation.height
+                )
+                offset = clamp(proposed, in: container, fitted: fitted)
+            }
+            .onEnded { _ in
+                baseOffset = offset
+            }
+    }
+
+    private func toggleZoom() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            if scale > 1.05 {
+                scale = 1
+                baseScale = 1
+                offset = .zero
+                baseOffset = .zero
+            } else {
+                scale = 2.5
+                baseScale = 2.5
+                offset = .zero
+                baseOffset = .zero
+            }
+        }
+    }
+}
+
 struct MovieDetailView: View {
     @EnvironmentObject var api: APIClient
     let movieId: Int
@@ -62,6 +179,7 @@ struct MovieDetailView: View {
 
     @State private var detail: MovieDetail?
     @State private var coverImage: UIImage?
+    @State private var showCoverViewer = false
     @State private var pushingMagnetId: Int?
     @State private var pushingBest = false
     @State private var feedbackMessage: String?
@@ -138,6 +256,14 @@ struct MovieDetailView: View {
         .navigationTitle(detail?.code.isEmpty == false ? detail!.code : "影片详情")
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetail() }
+        .fullScreenCover(isPresented: $showCoverViewer) {
+            if let coverImage {
+                ZoomableCoverView(image: coverImage)
+            } else {
+                Color.black.ignoresSafeArea()
+                    .onTapGesture { showCoverViewer = false }
+            }
+        }
     }
 
     private func heroHeader(detail: MovieDetail) -> some View {
@@ -178,10 +304,28 @@ struct MovieDetailView: View {
             .cornerRadius(14)
             .shadow(color: .black.opacity(0.6), radius: 16, y: 8)
             .padding(.bottom, 12)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard coverImage != nil else { return }
+                showCoverViewer = true
+            }
         }
         .frame(maxWidth: .infinity)
         .frame(height: 280)
         .clipped()
+        .overlay(alignment: .bottomTrailing) {
+            if coverImage != nil {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(7)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Circle())
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 16)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private func titleAndBadges(detail: MovieDetail) -> some View {
