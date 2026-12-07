@@ -20,7 +20,7 @@ import type {
   PluginItem,
   PluginSchemaField,
 } from "../types";
-import { CustomSourceWizard } from "./CustomSourceWizard";
+import { CustomSourceWizard, ScraperGuide } from "./CustomSourceWizard";
 
 interface Props {
   onToast: (msg: string) => void;
@@ -558,6 +558,7 @@ export function SettingsView({ onToast }: Props) {
           按向导分步配置：列表地址 → 抓取 HTML 并测试列表字段 → 配置详情字段 → 配置磁力
           HTML/接口规则与网络防风控策略。采集入库时只有拿到磁力链接的影片才会保存。
         </p>
+        {!editingSource && <ScraperGuide />}
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
           <button
             className="btn btn-primary btn-sm"

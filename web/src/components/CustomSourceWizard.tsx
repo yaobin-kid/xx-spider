@@ -87,6 +87,268 @@ function defaultDefinition(): CustomDefinition {
   };
 }
 
+export function ScraperGuide() {
+  return (
+    <div className="scraper-guide">
+      <h4>采集器使用指南</h4>
+      <ol className="guide-steps">
+        <li>
+          <strong>准备列表地址</strong>
+          <p>
+            填写站点根地址、第一页列表地址；如果有分页，在“分页模板”里用{" "}
+            <code>{"{page}"}</code> 表示页码，例如{" "}
+            <code>https://www.example.com/list/page/{"{page}"}</code>。
+            再填写列表条目选择器，通常就是每部影片的外层容器，如 <code>div.item</code>。
+          </p>
+        </li>
+        <li>
+          <strong>抓取 HTML 并测试列表规则</strong>
+          <p>
+            点“抓取列表 HTML”，在预览里找到封面、标题、详情链接所在标签，分别填写 CSS
+            选择器，点“测试命中”。只要示例里能看到标题、详情链接和封面地址，列表规则就算通过。
+          </p>
+        </li>
+        <li>
+          <strong>配置详情页规则</strong>
+          <p>
+            点“抓取详情 HTML”查看详情结构，填写番号、发行日期、时长、片商、演员、标签、封面；
+            演员/标签这类多个值的字段勾选“多条”。填好后点“测试详情规则”确认。
+          </p>
+        </li>
+        <li>
+          <strong>配置磁力规则</strong>
+          <p>
+            磁力在详情页里就直接选“详情页 HTML”；如果磁力由接口返回：
+            选择“AJAX HTML 片段”或“JSON 数据”，填写接口地址模板（如{" "}
+            <code>https://site.com/ajax.php?gid={"{"}gid{"}"}&amp;uc=1</code>
+            ），并在“接口参数变量”里用 JSON 定义 <code>gid</code> 怎么来
+            （从详情 HTML 正则提取、引用列表字段、固定值或随机数）。点“测试磁力规则”确认能拿到{" "}
+            <code>magnet:</code> 链接。
+          </p>
+        </li>
+        <li>
+          <strong>网络与频率，然后保存</strong>
+          <p>
+            按需开启代理、FlareSolverr、填写 Cookie/UA；请求间隔与每分钟上限用于模拟人的浏览节奏、降低风控。
+            保存后可在采集源列表点“采集此源”，或到影片库“立即采集入库”选择它。只有拿到磁力链接的影片才会入库。
+          </p>
+        </li>
+      </ol>
+
+      <div className="guide-selector">
+        <h5>选择器怎么写</h5>
+        <ul>
+          <li>
+            <code>div.item</code> = 标签名 + class；<code>#next</code> = id；
+            <code>a.movie-box</code> = a 标签且 class 为 movie-box
+          </li>
+          <li>
+            <code>.list .item</code> = class 为 list 内部任意层级的 item；
+            <code>.list &gt; .item</code> = 只取直接子级
+          </li>
+          <li>
+            取文字、链接、图片：属性选 <code>text</code> / <code>href</code> /{" "}
+            <code>src</code>；懒加载图片可直接在属性框填 <code>data-src</code>
+          </li>
+          <li>
+            列表字段只在“当前这一条影片”内部查找；详情字段在整张详情页查找
+          </li>
+        </ul>
+      </div>
+
+      <div className="guide-selector">
+        <h5>同一个父级下多个相同标签，怎么取第几个</h5>
+        <pre>{`<div class="info">
+  <p>識別碼: AAA-001</p>
+  <p>發行日期: 2026-12-18</p>
+  <p>時長: 120分鐘</p>
+</div>`}</pre>
+        <ul>
+          <li>
+            第 1 个 p：<code>.info &gt; p:nth-of-type(1)</code>
+          </li>
+          <li>
+            第 2 个 p：<code>.info &gt; p:nth-of-type(2)</code>
+          </li>
+          <li>
+            最后一个 p：<code>.info &gt; p:last-of-type</code>
+          </li>
+          <li>
+            第 2 个开始的所有 p：<code>.info &gt; p:nth-of-type(n+2)</code>
+          </li>
+          <li>
+            第 2 个子元素（不管标签名）：<code>.info &gt; *:nth-child(2)</code>
+          </li>
+        </ul>
+        <p className="help-warn">
+          区别：<code>nth-of-type(2)</code> 只数“同名标签”里的第 2 个；
+          <code>nth-child(2)</code> 数所有子元素里的第 2 个。两个 p 中间夹了 span 时，
+          用 <code>nth-of-type</code> 才不会错位。
+        </p>
+        <p>
+          按钮、标签等同类元素同理：<code>button.btn:nth-of-type(2)</code>、
+          <code>span.badge:nth-of-type(2)</code>。
+          演员、标签这种要把多个结果全部取出来的字段，勾选“多条”，
+          选择器会收集所有匹配项并自动去重。
+        </p>
+      </div>
+
+      <div className="guide-selector">
+        <h5>正则怎么截取</h5>
+        <ul>
+          <li>
+            默认取第 1 个括号里的内容：文本 <code>發行日期: 2026-12-18</code> 用{" "}
+            <code>(\d&#123;4&#125;)</code> 得到 <code>2026</code>
+          </li>
+          <li>
+            完整日期：<code>\d&#123;4&#125;-\d&#123;2&#125;-\d&#123;2&#125;</code>；
+            时长：<code>\d+\s*分鐘</code>；番号：<code>[:：]\s*(\S+)</code>
+          </li>
+          <li>不写括号时保存整个匹配结果；分组序号填错会取不到期望内容</li>
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function SelectorHelp() {
+  return (
+    <details className="selector-help">
+      <summary>选择器与正则速查（点击展开）</summary>
+      <div className="help-content">
+        <h5>1. 基本写法</h5>
+        <ul>
+          <li>
+            <code>div.item</code>：标签名 + class
+          </li>
+          <li>
+            <code>#next</code>：id 为 next 的元素
+          </li>
+          <li>
+            <code>a.movie-box</code>：a 标签且 class 含 movie-box
+          </li>
+          <li>
+            <code>.list .item</code>：后代（任意层级）；<code>.list &gt; .item</code>：仅直接子级
+          </li>
+        </ul>
+
+        <h5>2. 同一个父级下有两个相同标签（重点）</h5>
+        <pre>{`<div class="info">
+  <p>識別碼: AAA-001</p>
+  <p>發行日期: 2026-12-01</p>
+</div>`}</pre>
+        <ul>
+          <li>
+            <code>div.info &gt; p:nth-of-type(1)</code> → 第 1 个 p（識別碼）
+          </li>
+          <li>
+            <code>div.info &gt; p:nth-of-type(2)</code> → 第 2 个 p（發行日期）
+          </li>
+          <li>
+            <code>div.info &gt; p:last-of-type</code> → 最后一个 p
+          </li>
+          <li>
+            <code>div.info &gt; p:nth-of-type(n+2)</code> → 第 2 个及之后的所有 p
+          </li>
+          <li>
+            <code>div.info &gt; *:nth-child(2)</code> → 第 2 个子元素（不区分标签名）
+          </li>
+        </ul>
+        <p className="help-warn">
+          注意：<code>nth-of-type</code> 只数“相同标签名”的兄弟节点；
+          <code>nth-child</code> 数“所有子元素”。如果两个 p 中间夹了 span/div，
+          用 nth-of-type 更稳；如果两个目标标签名不同，用 nth-child 或给目标加 class。
+        </p>
+
+        <h5>3. 按钮或多个同名 class</h5>
+        <ul>
+          <li>
+            <code>button.btn:nth-of-type(2)</code>、<code>span.badge:nth-of-type(2)</code>
+          </li>
+          <li>
+            加上父级限定更稳：<code>.photo-info span:nth-of-type(2)</code>
+          </li>
+        </ul>
+
+        <h5>4. 属性选择与过滤</h5>
+        <ul>
+          <li>
+            <code>a[href^="magnet:"]</code>：href 以 magnet: 开头
+          </li>
+          <li>
+            <code>a[href*="/genre/"]</code>：href 包含 /genre/
+          </li>
+          <li>
+            <code>img[data-src]</code>：带有 data-src 属性
+          </li>
+          <li>
+            <code>a:not(.ad)</code>：排除 class 为 ad 的链接
+          </li>
+        </ul>
+
+        <h5>5. 取文字还是属性</h5>
+        <ul>
+          <li>
+            属性下拉：<code>text</code> 取文本；<code>href</code>/<code>src</code>/<code>title</code>
+            取属性；相对链接会自动补全为绝对地址
+          </li>
+          <li>
+            图片懒加载时可直接在选择器属性栏填 <code>data-src</code> 或 <code>data-original</code>
+          </li>
+        </ul>
+
+        <h5>6. 正则清洗</h5>
+        <ul>
+          <li>默认取第 1 个括号捕获组，分组序号可调整；不写括号时取整个匹配</li>
+          <li>
+            例：文本 <code>識別碼: AAA-001</code>，正则 <code>[:：]\s*(\S+)</code> → <code>AAA-001</code>
+          </li>
+          <li>
+            日期：<code>\d&#123;4&#125;-\d&#123;2&#125;-\d&#123;2&#125;</code>；时长：
+            <code>\d+\s*分鐘</code>
+          </li>
+          <li>演员、标签这类多值字段请勾选“多条”，匹配到的所有结果会收集并去重</li>
+        </ul>
+
+        <h5>7. 实战示例：从「發行日期」p 里取年份</h5>
+        <pre>{`<p><span class="header">發行日期:</span> 2026-12-18</p>`}</pre>
+        <ul>
+          <li>
+            选择器：<code>.col-md-3.info &gt; p:nth-of-type(2)</code>（第 2 个 p，按实际位置调序号）
+          </li>
+          <li>
+            属性：<code>text</code> → 得到 <code>發行日期: 2026-12-18</code>
+          </li>
+          <li>
+            正则取年份：<code>(\d&#123;4&#125;)</code>，分组 <code>1</code> → <code>2026</code>
+          </li>
+          <li>
+            完整日期：<code>\d&#123;4&#125;-\d&#123;2&#125;-\d&#123;2&#125;</code>
+            （不写括号取整体，直接填这个即可只保留日期）
+          </li>
+          <li>
+            只取月：<code>\d&#123;4&#125;-(\d&#123;2&#125;)-\d&#123;2&#125;</code>，分组 1 → <code>12</code>
+          </li>
+          <li>
+            更稳的年份写法（避免匹配到时长里的数字）：<code>(\d&#123;4&#125;)-\d&#123;2&#125;-\d&#123;2&#125;</code>
+          </li>
+        </ul>
+        <p className="help-warn">
+          选择器无法按文字内容（如“發行日期”）匹配，只能用结构定位；因此优先用父级
+          class + <code>nth-of-type</code> 序号，再用正则从整段文本里截取需要的时间。
+        </p>
+
+        <h5>8. 调试建议</h5>
+        <ul>
+          <li>先点“抓取 HTML”，在预览里搜索标题/番号附近的标签结构，再写选择器</li>
+          <li>列表字段只在“当前条目”内查找；详情字段在整页查找</li>
+          <li>测试为空时，先缩短选择器（先只写 class，确认命中后再补层级和序号）</li>
+        </ul>
+      </div>
+    </details>
+  );
+}
+
 export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const [name, setName] = useState(editing?.name || "");
   const [definition, setDefinition] = useState<CustomDefinition>(
@@ -250,6 +512,8 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         <input value={name} placeholder="例如：JavBus 无码区" onChange={(e) => setName(e.target.value)} />
       </div>
 
+      <SelectorHelp />
+
       {step === 0 && (
         <>
           <div className="form-grid">
@@ -293,6 +557,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               <input
                 value={definition.list.itemSelector}
                 placeholder="div.item 或 .movie-card"
+                title="CSS 选择器；同级有两个相同标签时用 :nth-of-type(2) 选第 2 个，详见上方说明"
                 onChange={(e) => patch((d) => (d.list.itemSelector = e.target.value))}
               />
             </div>
@@ -339,6 +604,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 </label>
                 <input
                   placeholder="CSS 选择器，如 a.movie-box"
+                  title="在当前条目内查找；同级第 2 个相同标签用 :nth-of-type(2)"
                   value={rule.selector}
                   onChange={(e) => updateListField(key, "selector", e.target.value)}
                 />
@@ -349,10 +615,12 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   <option value="text">text 文本</option>
                   <option value="href">href 链接</option>
                   <option value="src">src 图片</option>
+                  <option value="data-src">data-src 懒加载图片</option>
+                  <option value="data-original">data-original 懒加载图片</option>
                   <option value="title">title 属性</option>
                 </select>
                 <input
-                  placeholder="正则(可选)"
+                  placeholder={"如 \\d{4}-\\d{2}-\\d{2}"}
                   value={rule.regex || ""}
                   onChange={(e) => updateListField(key, "regex", e.target.value)}
                 />
@@ -440,6 +708,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 <label style={{ fontSize: 12, color: "var(--muted)" }}>{label}</label>
                 <input
                   placeholder="CSS 选择器，如 .col-md-3.info p"
+                  title="在整页查找；同级第 2 个相同标签用 :nth-of-type(2)"
                   value={rule.selector}
                   onChange={(e) => updateDetailField(key, "selector", e.target.value)}
                 />
@@ -450,10 +719,12 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   <option value="text">text 文本</option>
                   <option value="href">href 链接</option>
                   <option value="src">src 图片</option>
+                  <option value="data-src">data-src 懒加载图片</option>
+                  <option value="data-original">data-original 懒加载图片</option>
                   <option value="title">title 属性</option>
                 </select>
                 <input
-                  placeholder="正则(可选)"
+                  placeholder={"如 \\d{4}-\\d{2}-\\d{2}"}
                   value={rule.regex || ""}
                   onChange={(e) => updateDetailField(key, "regex", e.target.value)}
                 />
