@@ -295,3 +295,29 @@ export function testCustomDetail(
     body: JSON.stringify({ definition, detailUrl, listItem }),
   });
 }
+
+export interface MagnetRequestTestResult {
+  ok: boolean;
+  message: string;
+  mode: string;
+  sentUrl: string;
+  requestUrl: string;
+  statusCode: number;
+  contentType: string;
+  raw: string;
+  rawTruncated: boolean;
+  variables: Record<string, string>;
+  magnets: Array<Record<string, unknown>>;
+  magnetCount: number;
+}
+
+export function testCustomMagnet(
+  definition: CustomDefinition,
+  detailUrl: string,
+  listItem: Record<string, unknown> = {}
+): Promise<MagnetRequestTestResult> {
+  return request<MagnetRequestTestResult>("/api/custom-sources/test-magnet", {
+    method: "POST",
+    body: JSON.stringify({ definition, detailUrl, listItem }),
+  });
+}

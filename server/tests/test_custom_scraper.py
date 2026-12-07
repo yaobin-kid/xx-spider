@@ -144,16 +144,21 @@ DEFINITION = {
 def _install_fake_fetch(client: TestClient) -> None:
     service = client.app.state.container.custom_scraper
 
-    async def fake_fetch(url: str, **kwargs: Any) -> str:
+    async def fake_fetch(url: str, **kwargs: Any) -> Any:
         if "ajax/magnets" in url:
             if "gid=&" in url or url.endswith("gid="):
-                return "<table></table>"
-            return AJAX_MAGNET_HTML
-        if "/detail/" in url:
-            return DETAIL_WITH_MAGNET if "AAA-001" in url else DETAIL_WITHOUT_MAGNET
-        if "/list" in url:
-            return LIST_HTML
-        raise AssertionError(f"unexpected url: {url}")
+                text = "<table></table>"
+            else:
+                text = AJAX_MAGNET_HTML
+        elif "/detail/" in url:
+            text = DETAIL_WITH_MAGNET if "AAA-001" in url else DETAIL_WITHOUT_MAGNET
+        elif "/list" in url:
+            text = LIST_HTML
+        else:
+            raise AssertionError(f"unexpected url: {url}")
+        if kwargs.get("with_meta"):
+            return text, 200, "text/html; charset=utf-8", url
+        return text
 
     service._fetch_text = fake_fetch  # type: ignore[method-assign]
 
@@ -219,6 +224,32 @@ def test_custom_source_test_endpoints(test_client: TestClient) -> None:
     assert detail_body["fields"]["actors"] == ["演员甲", "演员乙"]
     assert len(detail_body["magnets"]) == 2
     assert detail_body["magnets"][0]["sizeBytes"] > 0
+
+
+def test_magnet_request_returns_raw_response_and_variables(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    resp = test_client.post(
+        "/api/custom-sources/test-magnet",
+        json={
+            "definition": DEFINITION,
+            "detailUrl": "http://mock.local/detail/AAA-001",
+            "listItem": {"code": "AAA-001", "title": "AAA-001 标题一"},
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["statusCode"] == 200
+    assert body["magnetCount"] == 2
+    assert "magnet:?xt=urn:btih:" in body["raw"]
+    assert body["rawTruncated"] is False
+    assert body["variables"]["gid"] == "12561856971"
+    assert body["variables"]["uc"] == "1"
+    assert body["sentUrl"].startswith("http://mock.local/ajax/magnets?gid=12561856971")
+    assert "floor=" in body["sentUrl"]
 
 
 def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestClient) -> None:

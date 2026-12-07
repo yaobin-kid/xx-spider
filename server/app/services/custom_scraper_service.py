@@ -432,7 +432,8 @@ class CustomScraperService:
         body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
         delay_ms: int | None = None,
-    ) -> str:
+        with_meta: bool = False,
+    ) -> str | tuple[str, int, str, str]:
         net = definition.network
         headers = self._build_headers(definition, referer)
         if extra_headers:
@@ -502,6 +503,8 @@ class CustomScraperService:
                             cookies.update(solved_cookies)
                             if solved_ua:
                                 headers["User-Agent"] = solved_ua
+                            if with_meta:
+                                return solved_html, 200, "text/html", url
                             return solved_html
                     if resp.status_code == 429:
                         retry_after = resp.headers.get("Retry-After", "")
@@ -522,6 +525,13 @@ class CustomScraperService:
                             continue
                         raise last_exc
                     resp.raise_for_status()
+                    if with_meta:
+                        return (
+                            text,
+                            resp.status_code,
+                            str(resp.headers.get("content-type") or ""),
+                            str(resp.url),
+                        )
                     return text
             except Exception as exc:  # noqa: BLE001 - retried below
                 last_exc = exc
@@ -787,6 +797,7 @@ class CustomScraperService:
             list_item=list_item,
             detail_url=detail_url,
         )
+        mapping["baseUrl"] = definition.baseUrl.strip() or detail_url
         url = self._substitute(cfg.request.urlTemplate, mapping)
         if not url:
             return []
@@ -969,3 +980,141 @@ class CustomScraperService:
             }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"测试失败: {exc}", "fields": {}, "magnets": []}
+
+    async def test_magnet_request(
+        self,
+        definition: CustomSourceDefinition,
+        *,
+        detail_url: str = "",
+        list_item: dict[str, Any] | None = None,
+        raw_limit: int = 20000,
+    ) -> dict[str, Any]:
+        """Fetch the magnet endpoint and return the raw body for debugging.
+
+        Unlike :meth:`test_detail`, this keeps the unparsed response (JSON or
+        HTML) and the resolved variable values so the wizard can show exactly
+        what the API returned when a rule does not match.
+        """
+        cfg = definition.detail.magnets
+        base: dict[str, Any] = {
+            "ok": False,
+            "message": "",
+            "mode": cfg.mode,
+            "sentUrl": "",
+            "requestUrl": "",
+            "statusCode": 0,
+            "contentType": "",
+            "raw": "",
+            "rawTruncated": False,
+            "variables": {},
+            "magnets": [],
+            "magnetCount": 0,
+        }
+        if not detail_url.strip():
+            return {**base, "message": "请填写详情页 URL 或先测试列表规则"}
+
+        target = detail_url.strip()
+        try:
+            detail_html = await self._fetch_text(
+                target, source_key="__wizard__", definition=definition
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {**base, "message": f"详情页抓取失败: {exc}"}
+
+        # 磁力直接写在详情页时，无需请求接口，直接测试选择器
+        if cfg.mode == "html" and not cfg.request.urlTemplate.strip():
+            magnets = self.parse_magnet_html(detail_html, cfg, target)
+            return {
+                **base,
+                "ok": bool(magnets),
+                "message": (
+                    f"详情页 HTML 命中 {len(magnets)} 条磁力"
+                    if magnets
+                    else "详情页 HTML 未命中磁力，请检查条目/磁力选择器"
+                ),
+                "requestUrl": target,
+                "statusCode": 200,
+                "contentType": "text/html",
+                "raw": detail_html[:raw_limit],
+                "rawTruncated": len(detail_html) > raw_limit,
+                "magnets": magnets[:20],
+                "magnetCount": len(magnets),
+            }
+
+        detail_item = self.parse_detail_html(detail_html, target, definition)
+        mapping = self._resolve_vars(
+            cfg,
+            detail_html=detail_html,
+            detail_item=detail_item,
+            list_item=list_item or {},
+            detail_url=target,
+        )
+        mapping["baseUrl"] = definition.baseUrl.strip() or target
+        sent_url = urljoin(target, str(self._substitute(cfg.request.urlTemplate, mapping)))
+        if not sent_url:
+            return {
+                **base,
+                "message": "接口地址模板为空，请先填写请求地址",
+                "variables": mapping,
+            }
+        headers = {
+            k: str(self._substitute(v, mapping)) for k, v in (cfg.request.headers or {}).items()
+        }
+        body = self._substitute(cfg.request.body, mapping) if cfg.request.body else None
+        try:
+            result = await self._fetch_text(
+                sent_url,
+                source_key="__wizard__",
+                definition=definition,
+                referer=target,
+                method=cfg.request.method,
+                body=body if isinstance(body, dict) else None,
+                extra_headers=headers,
+                with_meta=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return {
+                **base,
+                "message": f"接口请求失败: {exc}",
+                "sentUrl": sent_url,
+                "requestUrl": sent_url,
+                "variables": mapping,
+            }
+
+        text, status_code, content_type, final_url = result  # type: ignore[misc]
+        magnets: list[dict[str, Any]] = []
+        parse_error = ""
+        if cfg.mode == "json":
+            try:
+                magnets = self.parse_magnet_json(json.loads(text), cfg)
+            except json.JSONDecodeError as exc:
+                parse_error = f"返回不是有效 JSON: {exc}"
+        else:
+            try:
+                magnets = self.parse_magnet_html(text, cfg, final_url)
+            except Exception as exc:  # noqa: BLE001
+                parse_error = f"HTML 解析失败: {exc}"
+
+        if parse_error:
+            message = parse_error
+        elif magnets:
+            message = f"接口 HTTP {status_code}，解析到 {len(magnets)} 条磁力"
+        elif not text.strip():
+            message = f"接口 HTTP {status_code}，但返回内容为空"
+        else:
+            message = f"接口 HTTP {status_code}，但未解析到磁力，请对照原始返回检查路径/选择器"
+
+        return {
+            **base,
+            "ok": bool(magnets),
+            "message": message,
+            "sentUrl": sent_url,
+            "requestUrl": final_url,
+            "statusCode": status_code,
+            "contentType": content_type,
+            "raw": text[:raw_limit],
+            "rawTruncated": len(text) > raw_limit,
+            "variables": mapping,
+            "magnets": magnets[:20],
+            "magnetCount": len(magnets),
+        }

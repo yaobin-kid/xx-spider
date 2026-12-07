@@ -4,8 +4,10 @@ import {
   fetchCustomHtml,
   testCustomDetail,
   testCustomList,
+  testCustomMagnet,
   updateCustomSource,
 } from "../api";
+import type { MagnetRequestTestResult } from "../api";
 import type {
   CustomDefinition,
   CustomSource,
@@ -402,6 +404,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const [detailResult, setDetailResult] = useState<CustomTestResult | null>(null);
   const [htmlPreview, setHtmlPreview] = useState("");
   const [detectedVars, setDetectedVars] = useState<Array<{ name: string; value: string }>>([]);
+  const [magnetTest, setMagnetTest] = useState<MagnetRequestTestResult | null>(null);
   const [detailUrl, setDetailUrl] = useState("");
   const [varsText, setVarsText] = useState(
     JSON.stringify(
@@ -567,6 +570,38 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     }
     setVarsText(JSON.stringify(Array.from(byName.values()), null, 2));
     onToast(`已按接口地址生成 ${custom.length} 个参数变量，请测试磁力规则`);
+  };
+
+  const handleTestMagnetApi = async () => {
+    const target =
+      detailUrl.trim() || ((listResult?.items?.[0]?.detailUrl as string | undefined) || "");
+    if (!target) {
+      onToast("请先在“详情页规则”里填写详情 URL，或先测试列表规则");
+      return;
+    }
+    setBusy(true);
+    try {
+      const listItem = (listResult?.items?.[0] as Record<string, unknown>) || {};
+      const res = await testCustomMagnet(currentDefinition(), target, listItem);
+      setMagnetTest(res);
+      onToast(res.message);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "接口测试失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const formatRawResponse = (res: MagnetRequestTestResult): string => {
+    const isJson = res.mode === "json" || (res.contentType || "").toLowerCase().includes("json");
+    if (isJson) {
+      try {
+        return JSON.stringify(JSON.parse(res.raw), null, 2);
+      } catch {
+        return res.raw;
+      }
+    }
+    return res.raw;
   };
 
   const handleSave = async () => {
@@ -998,6 +1033,14 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               >
                 按接口地址生成变量
               </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busy}
+                onClick={handleTestMagnetApi}
+              >
+                测试接口并查看原始返回
+              </button>
             </div>
 
             {detectedVars.length > 0 && (
@@ -1019,6 +1062,53 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   {htmlPreview.slice(0, 20000)}
                 </div>
               </details>
+            )}
+
+            {magnetTest && (
+              <div className={`api-test ${magnetTest.ok ? "api-test-ok" : "api-test-err"}`}>
+                <div className="api-test-head">
+                  <span className={magnetTest.ok ? "api-badge-ok" : "api-badge-err"}>
+                    {magnetTest.ok ? "已命中" : "未命中"}
+                  </span>
+                  <span>HTTP {magnetTest.statusCode || "-"}</span>
+                  <span>{magnetTest.contentType || "未知类型"}</span>
+                  <span>磁力 {magnetTest.magnetCount} 条</span>
+                </div>
+                <p className="api-test-msg">{magnetTest.message}</p>
+                {magnetTest.sentUrl && (
+                  <p className="api-test-url">
+                    请求地址：<code>{magnetTest.sentUrl}</code>
+                  </p>
+                )}
+                {Object.keys(magnetTest.variables || {}).length > 0 && (
+                  <div className="detected-vars">
+                    <span style={{ fontSize: 12, color: "var(--muted)" }}>参数取值：</span>
+                    {Object.entries(magnetTest.variables).map(([key, value]) => (
+                      <span className="param-chip" key={key} title={value}>
+                        {key} = {value.length > 40 ? `${value.slice(0, 40)}…` : value}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {magnetTest.magnets.length > 0 && (
+                  <ul className="api-test-magnets">
+                    {magnetTest.magnets.slice(0, 5).map((mag, idx) => (
+                      <li key={idx}>
+                        <span>{String(mag.name || mag.uri || "").slice(0, 70)}</span>
+                        {mag.sizeText ? <em>{String(mag.sizeText)}</em> : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <details open>
+                  <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--primary)" }}>
+                    接口原始返回（
+                    {magnetTest.rawTruncated ? "已截断，仅显示前 20000 字符" : "完整"}
+                    ）
+                  </summary>
+                  <pre className="api-raw">{formatRawResponse(magnetTest) || "（空）"}</pre>
+                </details>
+              </div>
             )}
           </div>
 

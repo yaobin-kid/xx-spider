@@ -113,3 +113,19 @@ async def test_detail(
         detail_url=payload.detailUrl,
         list_item=payload.listItem,
     )
+
+
+@router.post("/custom-sources/test-magnet")
+async def test_magnet(
+    payload: CustomTestDetailRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """Return the raw magnet API response (JSON/HTML) plus resolved variables."""
+    if payload.detailUrl.strip():
+        _validate_http_url(payload.detailUrl.strip())
+    return await container.custom_scraper.test_magnet_request(
+        payload.definition,
+        detail_url=payload.detailUrl,
+        list_item=payload.listItem,
+    )
