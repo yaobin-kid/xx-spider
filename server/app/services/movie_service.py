@@ -574,15 +574,23 @@ class MovieService:
         skipped_count = 0
         no_magnet_skipped = 0
         detail_failures = 0
+        detail_ok = 0
+        list_item_count = 0
         errors: list[str] = []
+        logs: list[str] = []
         # 详情页对并发非常敏感，串行 + 轻微间隔可避免 429/重定向风暴
         sem = asyncio.Semaphore(1)
         last_page = page
         last_has_more = False
 
+        def add_log(line: str) -> None:
+            if len(logs) < 200:
+                logs.append(line)
+
         async def _process_item(item: dict[str, Any]) -> None:
-            nonlocal skipped_count, detail_failures, no_magnet_skipped
+            nonlocal skipped_count, detail_failures, no_magnet_skipped, detail_ok
             async with sem:
+                label = str(item.get("title") or item.get("code") or item.get("externalId") or "未知影片")
                 try:
                     ext_id = str(item.get("externalId") or "").strip()
                     if (
@@ -592,6 +600,7 @@ class MovieService:
                         and self._is_existing_complete(source_id, ext_id)
                     ):
                         skipped_count += 1
+                        add_log(f"{label}：已入库，跳过")
                         return
 
                     if (
@@ -619,9 +628,12 @@ class MovieService:
                             detail_items = detail_res.get("items") or []
                             if detail_items:
                                 item = {**item, **detail_items[0]}
+                                detail_ok += 1
                         except Exception as detail_exc:
                             detail_failures += 1
                             logger.warning("详情补抓失败 %s/%s: %s", source_id, ext_id, detail_exc)
+                            add_log(f"{label}：详情抓取失败 - {detail_exc}")
+                            return
 
                     # 仅在采集入库场景强制“有磁力才入库”，避免本地库出现无法下载的空条目
                     if action == "list":
@@ -632,12 +644,15 @@ class MovieService:
                         ]
                         if not valid_magnets:
                             no_magnet_skipped += 1
+                            add_log(f"{label}：未解析到磁力链接，未入库（检查磁力规则或接口参数）")
                             return
 
                     movie_id = await self.save_scraped_item(source_id, item)
                     saved_ids.append(movie_id)
+                    add_log(f"{label}：已入库")
                 except Exception as exc:
                     errors.append(str(exc))
+                    add_log(f"{label}：入库失败 - {exc}")
 
         for cur_page in range(page, page + total_pages):
             last_page = cur_page
@@ -649,24 +664,53 @@ class MovieService:
                 "externalId": external_id,
                 "context": context,
             }
-            res = await self._execute_source(source_id, payload, context)
+            try:
+                res = await self._execute_source(source_id, payload, context)
+            except Exception as exc:  # noqa: BLE001 - 单页失败不丢弃其余页面
+                errors.append(str(exc))
+                add_log(f"第 {cur_page} 页抓取失败 - {exc}")
+                break
             items = list(res.get("items") or [])
+            list_item_count += len(items)
             last_has_more = bool(res.get("hasMore", False))
             if items:
+                add_log(f"第 {cur_page} 页解析到 {len(items)} 条")
                 await asyncio.gather(*(_process_item(it) for it in items))
+            else:
+                add_log(f"第 {cur_page} 页未解析到条目（检查列表地址与条目选择器）")
             if not last_has_more:
                 break
+
+        summary = [
+            f"共解析 {list_item_count} 条",
+            f"入库 {len(saved_ids)} 条",
+        ]
+        if skipped_count:
+            summary.append(f"已存在跳过 {skipped_count} 条")
+        if no_magnet_skipped:
+            summary.append(f"无磁力未入库 {no_magnet_skipped} 条")
+        if detail_failures:
+            summary.append(f"详情抓取失败 {detail_failures} 条")
+        if errors:
+            summary.append(f"异常 {len(errors)} 次")
+        if list_item_count == 0:
+            summary.insert(0, "列表页没有解析到任何条目，请检查列表地址、分页模板和条目选择器")
+        message = "，".join(summary)
 
         return {
             "sourceId": source_id,
             "page": last_page,
             "pagesProcessed": last_page - page + 1,
             "hasMore": last_has_more,
+            "listItemCount": list_item_count,
+            "detailOkCount": detail_ok,
             "savedCount": len(saved_ids),
             "skippedCount": skipped_count,
             "noMagnetSkipped": no_magnet_skipped,
             "detailFailedCount": detail_failures,
             "savedMovieIds": saved_ids,
+            "message": message,
+            "logs": logs,
             "errors": errors,
         }
 

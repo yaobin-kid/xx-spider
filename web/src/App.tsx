@@ -53,6 +53,7 @@ export function App() {
 
   const [selectedMovieId, setSelectedMovieId] = useState<number | null>(null);
   const [history, setHistory] = useState<DownloadTask[]>([]);
+  const [scrapeResult, setScrapeResult] = useState<{ message: string; logs: string[] } | null>(null);
   const [toast, setToast] = useState("");
 
   const showToast = (msg: string) => {
@@ -132,6 +133,7 @@ export function App() {
   const handleScrape = async () => {
     const targetSource = sourceFilter || sources[0]?.id || "javdb";
     setScraping(true);
+    setScrapeResult(null);
     try {
       const res = await runScrape({ sourceId: targetSource, keyword, pages: 1, skipExisting: true });
       await refreshMovies();
@@ -142,8 +144,14 @@ export function App() {
           (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "") +
           (failed > 0 ? `，${failed} 部详情抓取失败（可稍后重试）` : "")
       );
+      setScrapeResult({
+        message: res.message || "",
+        logs: (res.logs || []).concat(res.errors?.length ? [`异常：${res.errors.join(" | ")}`] : []),
+      });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "采集失败");
+      const msg = err instanceof Error ? err.message : "采集失败";
+      showToast(msg);
+      setScrapeResult({ message: msg, logs: [] });
     } finally {
       setScraping(false);
     }
@@ -285,6 +293,29 @@ export function App() {
                 {scraping ? "采集中..." : "立即采集入库"}
               </button>
             </div>
+
+            {scrapeResult && (
+              <div className="collect-result">
+                <div className="panel-head">
+                  <strong>本次采集结果</strong>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setScrapeResult(null)}
+                  >
+                    关闭
+                  </button>
+                </div>
+                <p className="collect-summary">{scrapeResult.message || "采集已结束"}</p>
+                {scrapeResult.logs.length > 0 && (
+                  <details open>
+                    <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--primary)" }}>
+                      详细日志（{scrapeResult.logs.length} 条）
+                    </summary>
+                    <pre className="collect-log">{scrapeResult.logs.join("\n")}</pre>
+                  </details>
+                )}
+              </div>
+            )}
 
             {movies.length === 0 ? (
               <div className="panel-card" style={{ textAlign: "center", padding: 48 }}>

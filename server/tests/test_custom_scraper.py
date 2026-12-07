@@ -284,6 +284,9 @@ def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestCli
     # BBB-002 没有磁力链接，必须不入库
     assert body["savedCount"] == 1
     assert body["noMagnetSkipped"] == 1
+    assert body["listItemCount"] == 2
+    assert body["message"].startswith("共解析 2 条")
+    assert any("BBB-002" in line and "未解析到磁力" in line for line in body["logs"])
 
     movies = test_client.get(f"/api/movies?sourceId={source_id}", headers=headers).json()
     assert movies["total"] == 1

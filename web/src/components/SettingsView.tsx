@@ -89,6 +89,11 @@ export function SettingsView({ onToast }: Props) {
   const [editingSource, setEditingSource] = useState<CustomSource | null>(null);
   const [wizardKey, setWizardKey] = useState(0);
   const [collectingId, setCollectingId] = useState<string | null>(null);
+  const [collectResult, setCollectResult] = useState<{
+    name: string;
+    message: string;
+    logs: string[];
+  } | null>(null);
   const [showGuide, setShowGuide] = useState(false);
 
   const loadAll = async () => {
@@ -251,16 +256,26 @@ export function SettingsView({ onToast }: Props) {
 
   const handleCollectCustom = async (source: CustomSource) => {
     setCollectingId(source.id);
+    setCollectResult(null);
     try {
       const pages = source.definition?.behavior?.maxPagesPerRun || 1;
       const res = await runScrape({ sourceId: source.id, pages, skipExisting: true });
       const noMagnet = res.noMagnetSkipped ?? 0;
+      const failed = res.detailFailedCount ?? 0;
       onToast(
         `采集完成：新增 ${res.savedCount} 部，跳过 ${res.skippedCount ?? 0} 部` +
-          (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "")
+          (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "") +
+          (failed > 0 ? `，${failed} 部详情抓取失败` : "")
       );
+      setCollectResult({
+        name: source.name,
+        message: res.message || "",
+        logs: (res.logs || []).concat(res.errors?.length ? [`异常：${res.errors.join(" | ")}`] : []),
+      });
     } catch (e) {
-      onToast(e instanceof Error ? e.message : "采集失败");
+      const msg = e instanceof Error ? e.message : "采集失败";
+      onToast(msg);
+      setCollectResult({ name: source.name, message: msg, logs: [] });
     } finally {
       setCollectingId(null);
     }
@@ -452,6 +467,29 @@ export function SettingsView({ onToast }: Props) {
                   </div>
                 </div>
               ))
+            )}
+
+            {collectResult && (
+              <div className="collect-result">
+                <div className="panel-head">
+                  <strong>采集结果：{collectResult.name}</strong>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setCollectResult(null)}
+                  >
+                    关闭
+                  </button>
+                </div>
+                <p className="collect-summary">{collectResult.message || "采集已结束"}</p>
+                {collectResult.logs.length > 0 && (
+                  <details open>
+                    <summary style={{ cursor: "pointer", fontSize: 12, color: "var(--primary)" }}>
+                      详细日志（{collectResult.logs.length} 条）
+                    </summary>
+                    <pre className="collect-log">{collectResult.logs.join("\n")}</pre>
+                  </details>
+                )}
+              </div>
             )}
 
             <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />

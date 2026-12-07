@@ -215,6 +215,10 @@ export function runScrape(payload: {
   skippedCount?: number;
   noMagnetSkipped?: number;
   detailFailedCount?: number;
+  listItemCount?: number;
+  detailOkCount?: number;
+  message?: string;
+  logs?: string[];
   errors: string[];
 }> {
   return request("/api/scrape/run", {
