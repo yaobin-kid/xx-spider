@@ -232,7 +232,7 @@ export function App() {
             className={`tab-btn ${tab === "settings" ? "active" : ""}`}
             onClick={() => setTab("settings")}
           >
-            插件与网络配置
+            设置
           </button>
         </nav>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>

@@ -26,6 +26,15 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
+type Section = "scrape" | "download" | "network" | "account";
+
+const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
+  { id: "scrape", label: "采集管理", hint: "采集插件、自定义采集源、定时采集" },
+  { id: "download", label: "下载管理", hint: "下载插件与默认下载参数" },
+  { id: "network", label: "网络设置", hint: "代理、Cloudflare 过墙、Cookie" },
+  { id: "account", label: "账号安全", hint: "登录密码与脚本令牌" },
+];
+
 function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
   return path.split(".").reduce<unknown>((acc, key) => {
     if (acc && typeof acc === "object" && !Array.isArray(acc)) {
@@ -49,7 +58,21 @@ function setNestedValue(obj: Record<string, unknown>, path: string, value: unkno
   return clone;
 }
 
+function parseKeyValueText(text: string, splitByLines: boolean): Record<string, string> {
+  const result: Record<string, string> = {};
+  const chunks = splitByLines ? text.split(/\r?\n/) : text.split(";");
+  for (const chunk of chunks) {
+    const trimmed = chunk.trim();
+    const idx = trimmed.indexOf("=");
+    if (idx > 0) {
+      result[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
+    }
+  }
+  return result;
+}
+
 export function SettingsView({ onToast }: Props) {
+  const [section, setSection] = useState<Section>("scrape");
   const [net, setNet] = useState<NetworkSettings | null>(null);
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [cookiesText, setCookiesText] = useState("");
@@ -66,6 +89,7 @@ export function SettingsView({ onToast }: Props) {
   const [editingSource, setEditingSource] = useState<CustomSource | null>(null);
   const [wizardKey, setWizardKey] = useState(0);
   const [collectingId, setCollectingId] = useState<string | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
 
   const loadAll = async () => {
     const [n, p, cs] = await Promise.all([
@@ -101,32 +125,18 @@ export function SettingsView({ onToast }: Props) {
     loadAll().catch((e) => onToast(e instanceof Error ? e.message : "读取配置失败"));
   }, []);
 
-  const handleSaveNetwork = async () => {
+  const persistNetwork = async (overrides: Partial<NetworkSettings>, successMsg: string) => {
     if (!net) return;
     try {
-      const parsedCookies: Record<string, string> = {};
-      for (const part of cookiesText.split(";")) {
-        const trimmed = part.trim();
-        const idx = trimmed.indexOf("=");
-        if (idx > 0) {
-          parsedCookies[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
-        }
-      }
-      const parsedSiteProxies: Record<string, string> = {};
-      for (const line of siteProxiesText.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        const idx = trimmed.indexOf("=");
-        if (idx > 0) {
-          parsedSiteProxies[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
-        }
-      }
-      const updated = await updateNetworkSettings({
+      const payload: NetworkSettings = {
         ...net,
-        siteProxies: parsedSiteProxies,
-        cfBypass: { ...net.cfBypass, cookies: parsedCookies },
-      });
+        ...overrides,
+        siteProxies: parseKeyValueText(siteProxiesText, true),
+        cfBypass: { ...net.cfBypass, cookies: parseKeyValueText(cookiesText, false), ...(overrides.cfBypass || {}) },
+      };
+      const updated = await updateNetworkSettings(payload);
       setNet(updated);
-      onToast("代理、CF 绕过与定时采集配置已保存（敏感凭证仅存服务端）");
+      onToast(successMsg);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "保存失败");
     }
@@ -256,432 +266,513 @@ export function SettingsView({ onToast }: Props) {
     }
   };
 
+  const renderPluginCard = (p: PluginItem) => {
+    const pKey = `${p.kind}:${p.id}`;
+    const cfg = pluginConfigs[pKey] || {};
+    const schema = p.manifest.configSchema || [];
+    return (
+      <div
+        key={pKey}
+        className="plugin-card"
+      >
+        <div className="plugin-card-head">
+          <div>
+            <strong>{p.manifest.name}</strong>{" "}
+            <span className="tag-chip">{p.kind === "scraper" ? "采集插件" : "下载插件"}</span>{" "}
+            <span style={{ color: "var(--muted)", fontSize: 12 }}>
+              {p.id} v{p.manifest.version}
+            </span>
+          </div>
+          <button
+            className={`btn btn-sm ${p.enabled ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => handleTogglePlugin(p)}
+          >
+            {p.enabled ? "已启用（点击禁用）" : "已禁用（点击启用）"}
+          </button>
+        </div>
+
+        {schema.length > 0 ? (
+          <div className="form-grid">
+            {schema.map((field) => {
+              const val = getNestedValue(cfg, field.key);
+              if (field.type === "boolean") {
+                return (
+                  <div key={field.key} className="field">
+                    <label>{field.label}</label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--text)" }}>
+                      <input
+                        type="checkbox"
+                        style={{ width: "auto" }}
+                        checked={Boolean(val)}
+                        onChange={(e) => handleFieldChange(pKey, field, e.target.checked)}
+                      />
+                      {field.helpText || "启用"}
+                    </label>
+                  </div>
+                );
+              }
+              return (
+                <div key={field.key} className="field">
+                  <label>{field.label}</label>
+                  <input
+                    type={field.type === "password" ? "password" : field.type === "number" ? "number" : "text"}
+                    value={val === undefined || val === null ? "" : String(val)}
+                    placeholder={field.placeholder || ""}
+                    onChange={(e) => handleFieldChange(pKey, field, e.target.value)}
+                  />
+                  {field.helpText && (
+                    <span style={{ fontSize: 11, color: "var(--muted)" }}>{field.helpText}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <textarea
+            rows={3}
+            style={{ fontFamily: "monospace", fontSize: 12 }}
+            value={pluginJsonFallback[pKey] || "{}"}
+            onChange={(e) => setPluginJsonFallback((prev) => ({ ...prev, [pKey]: e.target.value }))}
+          />
+        )}
+
+        <button
+          className="btn btn-secondary btn-sm"
+          style={{ marginTop: 8 }}
+          onClick={() => handleSavePluginConfig(p)}
+        >
+          保存 {p.manifest.name} 参数
+        </button>
+      </div>
+    );
+  };
+
   if (!net) return <p style={{ color: "var(--muted)" }}>加载系统配置中...</p>;
+
+  const scraperPlugins = plugins.filter((p) => p.kind === "scraper");
+  const downloaderPlugins = plugins.filter((p) => p.kind === "downloader");
+  const enabledDownloaders = downloaderPlugins.filter((p) => p.enabled);
+  const enabledScrapers = scraperPlugins.filter((p) => p.enabled);
 
   return (
     <div>
-      <div className="panel-card">
-        <h3>网络代理、Cloudflare 过墙与连通性测试</h3>
-        <div className="form-grid">
-          <div className="field">
-            <label>
-              全局代理地址 (HTTP / HTTPS / SOCKS5) {net.proxyUrlConfigured ? "· 已配置" : ""}
-            </label>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                value={net.proxyUrl}
-                placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890"
-                onChange={(e) => setNet({ ...net, proxyUrl: e.target.value })}
-              />
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ whiteSpace: "nowrap" }}
-                disabled={testingProxy}
-                onClick={handleTestProxy}
-              >
-                {testingProxy ? "测试中..." : "测试代理"}
-              </button>
-            </div>
-            {proxyTest && (
-              <div className={proxyTest.ok ? "ok-banner" : "error-banner"} style={{ marginTop: 6, marginBottom: 0 }}>
-                {proxyTest.message}
-              </div>
-            )}
-          </div>
-
-          <div className="field">
-            <label>
-              FlareSolverr 求解地址 {net.cfBypass.solverUrlConfigured ? "· 已配置" : ""}
-            </label>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                value={net.cfBypass.solverUrl}
-                placeholder="例如 http://127.0.0.1:8191/v1"
-                onChange={(e) =>
-                  setNet({ ...net, cfBypass: { ...net.cfBypass, solverUrl: e.target.value } })
-                }
-              />
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ whiteSpace: "nowrap" }}
-                disabled={testingCf}
-                onClick={handleTestFlareSolverr}
-              >
-                {testingCf ? "测试中..." : "测试 CF"}
-              </button>
-            </div>
-            {cfTest && (
-              <div className={cfTest.ok ? "ok-banner" : "error-banner"} style={{ marginTop: 6, marginBottom: 0 }}>
-                {cfTest.message}
-              </div>
-            )}
-          </div>
-
-          <div className="field">
-            <label>请求超时 (ms)</label>
-            <input
-              type="number"
-              value={net.timeoutMs}
-              onChange={(e) => setNet({ ...net, timeoutMs: Number(e.target.value) || 20000 })}
-            />
-          </div>
-          <div className="field">
-            <label>User-Agent 会话复用</label>
-            <input
-              value={net.cfBypass.userAgent}
-              onChange={(e) =>
-                setNet({ ...net, cfBypass: { ...net.cfBypass, userAgent: e.target.value } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>默认下载器插件</label>
-            <select
-              value={net.defaultDownloaderId}
-              onChange={(e) => setNet({ ...net, defaultDownloaderId: e.target.value })}
-            >
-              {plugins
-                .filter((p) => p.kind === "downloader")
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.manifest.name} ({p.id})
-                  </option>
-                ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>默认保存路径</label>
-            <input
-              value={net.defaultSavePath}
-              onChange={(e) => setNet({ ...net, defaultSavePath: e.target.value })}
-            />
-          </div>
-        </div>
-
-        <label style={{ display: "inline-flex", alignItems: "center", gap: 8, margin: "10px 0 14px" }}>
-          <input
-            type="checkbox"
-            style={{ width: "auto" }}
-            checked={net.cfBypass.enabled}
-            onChange={(e) =>
-              setNet({ ...net, cfBypass: { ...net.cfBypass, enabled: e.target.checked } })
-            }
-          />
-          启用 Cloudflare 挑战自动绕过与 Cookie 复用
-        </label>
-
-        <div className="form-grid">
-          <div className="field">
-            <label>按站点代理覆盖（每行一条：sourceId=代理地址）</label>
-            <textarea
-              rows={2}
-              placeholder="javdb=http://127.0.0.1:7890"
-              value={siteProxiesText}
-              onChange={(e) => setSiteProxiesText(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label>全局 CF Cookies（分号分隔 key=value，服务端脱敏保存）</label>
-            <textarea
-              rows={2}
-              placeholder="cf_clearance=..."
-              value={cookiesText}
-              onChange={(e) => setCookiesText(e.target.value)}
-            />
-          </div>
-        </div>
-
-        <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />
-        <h4 style={{ margin: "0 0 10px" }}>每日定时自动采集</h4>
-        <div className="form-grid">
-          <div className="field">
-            <label>定时任务开关</label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--text)" }}>
-              <input
-                type="checkbox"
-                style={{ width: "auto" }}
-                checked={net.autoScrapeEnabled}
-                onChange={(e) => setNet({ ...net, autoScrapeEnabled: e.target.checked })}
-              />
-              每天自动采集入库（跳过已入库影片）
-            </label>
-          </div>
-          <div className="field">
-            <label>每日触发时间（24小时制）</label>
-            <input
-              type="time"
-              value={net.autoScrapeTime}
-              onChange={(e) => setNet({ ...net, autoScrapeTime: e.target.value })}
-            />
-          </div>
-          <div className="field">
-            <label>定时采集插件</label>
-            <select
-              value={net.autoScrapeSourceId}
-              onChange={(e) => setNet({ ...net, autoScrapeSourceId: e.target.value })}
-            >
-              {plugins
-                .filter((p) => p.kind === "scraper")
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.manifest.name} ({p.id})
-                  </option>
-                ))}
-              {customSources
-                .filter((s) => s.enabled)
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}（自定义）
-                  </option>
-                ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>每次采集页数</label>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={net.autoScrapePages}
-              onChange={(e) => setNet({ ...net, autoScrapePages: Number(e.target.value) || 5 })}
-            />
-          </div>
-        </div>
-        {net.lastAutoScrapeMessage && (
-          <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-            最近一次自动采集（{net.lastAutoScrapeAt ? new Date(net.lastAutoScrapeAt).toLocaleString() : "-"}）：{net.lastAutoScrapeMessage}
-          </p>
-        )}
-
-        <button className="btn btn-primary" style={{ marginTop: 8 }} onClick={handleSaveNetwork}>
-          保存网络、CF 与定时配置
-        </button>
+      <div className="section-tabs">
+        {SECTIONS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`section-tab ${section === item.id ? "active" : ""}`}
+            onClick={() => setSection(item.id)}
+          >
+            <span className="section-tab-label">{item.label}</span>
+            <span className="section-tab-hint">{item.hint}</span>
+          </button>
+        ))}
       </div>
 
-      <div className="panel-card">
-        <h3>采集与下载插件管理（表单可视化配置）</h3>
-        {plugins.map((p) => {
-          const pKey = `${p.kind}:${p.id}`;
-          const cfg = pluginConfigs[pKey] || {};
-          const schema = p.manifest.configSchema || [];
-          return (
-            <div
-              key={pKey}
-              style={{
-                border: "1px solid var(--border)",
-                borderRadius: 12,
-                padding: 16,
-                marginBottom: 14,
-                background: "var(--bg)",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
-                <div>
-                  <strong>{p.manifest.name}</strong>{" "}
-                  <span className="tag-chip">{p.kind === "scraper" ? "采集插件" : "下载插件"}</span>{" "}
-                  <span style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {p.id} v{p.manifest.version}
-                  </span>
-                </div>
-                <button
-                  className={`btn btn-sm ${p.enabled ? "btn-primary" : "btn-secondary"}`}
-                  onClick={() => handleTogglePlugin(p)}
-                >
-                  {p.enabled ? "已启用（点击禁用）" : "已禁用（点击启用）"}
-                </button>
-              </div>
-
-              {schema.length > 0 ? (
-                <div className="form-grid">
-                  {schema.map((field) => {
-                    const val = getNestedValue(cfg, field.key);
-                    if (field.type === "boolean") {
-                      return (
-                        <div key={field.key} className="field">
-                          <label>{field.label}</label>
-                          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--text)" }}>
-                            <input
-                              type="checkbox"
-                              style={{ width: "auto" }}
-                              checked={Boolean(val)}
-                              onChange={(e) => handleFieldChange(pKey, field, e.target.checked)}
-                            />
-                            {field.helpText || "启用"}
-                          </label>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div key={field.key} className="field">
-                        <label>{field.label}</label>
-                        <input
-                          type={field.type === "password" ? "password" : field.type === "number" ? "number" : "text"}
-                          value={val === undefined || val === null ? "" : String(val)}
-                          placeholder={field.placeholder || ""}
-                          onChange={(e) => handleFieldChange(pKey, field, e.target.value)}
-                        />
-                        {field.helpText && (
-                          <span style={{ fontSize: 11, color: "var(--muted)" }}>{field.helpText}</span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <textarea
-                  rows={3}
-                  style={{ fontFamily: "monospace", fontSize: 12 }}
-                  value={pluginJsonFallback[pKey] || "{}"}
-                  onChange={(e) =>
-                    setPluginJsonFallback((prev) => ({ ...prev, [pKey]: e.target.value }))
-                  }
-                />
-              )}
-
-              <button
-                className="btn btn-secondary btn-sm"
-                style={{ marginTop: 8 }}
-                onClick={() => handleSavePluginConfig(p)}
-              >
-                保存 {p.manifest.name} 参数
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="panel-card">
-        <h3>自定义采集源（分步录入规则）</h3>
-        <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 0 }}>
-          按向导分步配置：列表地址 → 抓取 HTML 并测试列表字段 → 配置详情字段 → 配置磁力
-          HTML/接口规则与网络防风控策略。采集入库时只有拿到磁力链接的影片才会保存。
-        </p>
-        {!editingSource && <ScraperGuide />}
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={() => {
-              setEditingSource(null);
-              setWizardKey((k) => k + 1);
-            }}
-          >
-            + 新建采集源
-          </button>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={() =>
-              listCustomSources()
-                .then((res) => setCustomSources(res.items))
-                .catch((e) => onToast(e instanceof Error ? e.message : "刷新失败"))
-            }
-          >
-            刷新列表
-          </button>
-        </div>
-
-        {customSources.length === 0 ? (
-          <p style={{ color: "var(--muted)", fontSize: 13 }}>
-            暂无自定义采集源，点击“新建采集源”按向导录入第一个站点。
-          </p>
-        ) : (
-          customSources.map((source) => (
-            <div
-              key={source.id}
-              style={{
-                border: "1px solid var(--border)",
-                borderRadius: 12,
-                padding: "12px 14px",
-                marginBottom: 10,
-                background: "var(--bg)",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 10,
-                flexWrap: "wrap",
-              }}
-            >
-              <div>
-                <strong>{source.name}</strong>
-                <span className="tag-chip" style={{ marginLeft: 8 }}>
-                  {source.enabled ? "已启用" : "已禁用"}
-                </span>
-                <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
-                  {source.id} · 列表规则 {Object.keys(source.definition?.list?.fields || {}).length} 项 ·
-                  磁力方式 {source.definition?.detail?.magnets?.mode || "html"}
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      {section === "scrape" && (
+        <>
+          <div className="panel-card">
+            <div className="panel-head">
+              <h3>自定义采集源</h3>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button
                   className="btn btn-secondary btn-sm"
-                  disabled={collectingId === source.id}
-                  onClick={() => handleCollectCustom(source)}
+                  onClick={() => setShowGuide((v) => !v)}
                 >
-                  {collectingId === source.id ? "采集中..." : "采集此源"}
-                </button>
-                <button className="btn btn-secondary btn-sm" onClick={() => setEditingSource(source)}>
-                  编辑
+                  {showGuide ? "收起使用指南" : "采集器怎么用？"}
                 </button>
                 <button
-                  className={`btn btn-sm ${source.enabled ? "btn-secondary" : "btn-primary"}`}
-                  onClick={() => handleToggleCustom(source)}
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    listCustomSources()
+                      .then((res) => setCustomSources(res.items))
+                      .catch((e) => onToast(e instanceof Error ? e.message : "刷新失败"))
+                  }
                 >
-                  {source.enabled ? "禁用" : "启用"}
-                </button>
-                <button className="btn btn-danger btn-sm" onClick={() => handleDeleteCustom(source)}>
-                  删除
+                  刷新列表
                 </button>
               </div>
             </div>
-          ))
-        )}
+            <p className="panel-desc">
+              不用写代码，按向导录入一个网站的采集规则。只有成功拿到磁力链接的影片才会入库。
+            </p>
 
-        <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />
-        <h4 style={{ margin: "0 0 12px" }}>
-          {editingSource ? `编辑采集源：${editingSource.name}` : "新建采集源向导"}
-        </h4>
-        <CustomSourceWizard
-          key={editingSource ? editingSource.id : `new-${wizardKey}`}
-          editing={editingSource}
-          onToast={onToast}
-          onSaved={handleCustomSaved}
-        />
-      </div>
+            {showGuide && <ScraperGuide />}
 
-      <div className="panel-card">
-        <h3>账号安全与浏览器油猴脚本令牌</h3>
-        <div className="form-grid">
-          <div>
-            <div className="field">
-              <label>当前密码</label>
-              <input type="password" value={oldPwd} onChange={(e) => setOldPwd(e.target.value)} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setEditingSource(null);
+                  setWizardKey((k) => k + 1);
+                }}
+              >
+                + 新建采集源
+              </button>
             </div>
-            <div className="field">
-              <label>新密码（至少 6 位）</label>
-              <input type="password" value={newPwd} onChange={(e) => setNewPwd(e.target.value)} />
+
+            {customSources.length === 0 ? (
+              <p style={{ color: "var(--muted)", fontSize: 13 }}>
+                暂无自定义采集源。点击“新建采集源”，按 5 个步骤依次填写即可。
+              </p>
+            ) : (
+              customSources.map((source) => (
+                <div key={source.id} className="source-row">
+                  <div>
+                    <strong>{source.name}</strong>
+                    <span className="tag-chip" style={{ marginLeft: 8 }}>
+                      {source.enabled ? "已启用" : "已禁用"}
+                    </span>
+                    <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
+                      {source.id} · 列表规则 {Object.keys(source.definition?.list?.fields || {}).length} 项 ·
+                      磁力方式 {source.definition?.detail?.magnets?.mode || "html"}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={collectingId === source.id}
+                      onClick={() => handleCollectCustom(source)}
+                    >
+                      {collectingId === source.id ? "采集中..." : "采集此源"}
+                    </button>
+                    <button className="btn btn-secondary btn-sm" onClick={() => setEditingSource(source)}>
+                      编辑
+                    </button>
+                    <button
+                      className={`btn btn-sm ${source.enabled ? "btn-secondary" : "btn-primary"}`}
+                      onClick={() => handleToggleCustom(source)}
+                    >
+                      {source.enabled ? "禁用" : "启用"}
+                    </button>
+                    <button className="btn btn-danger btn-sm" onClick={() => handleDeleteCustom(source)}>
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+
+            <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />
+            <h4 style={{ margin: "0 0 12px" }}>
+              {editingSource ? `编辑采集源：${editingSource.name}` : "新建采集源向导"}
+            </h4>
+            <CustomSourceWizard
+              key={editingSource ? editingSource.id : `new-${wizardKey}`}
+              editing={editingSource}
+              onToast={onToast}
+              onSaved={handleCustomSaved}
+            />
+          </div>
+
+          <div className="panel-card">
+            <div className="panel-head">
+              <h3>定时自动采集</h3>
             </div>
-            <button className="btn btn-primary" onClick={handlePasswordChange}>
-              修改登录密码
+            <p className="panel-desc">每天在指定时间自动抓取新影片，已入库的会自动跳过。</p>
+            <div className="form-grid">
+              <div className="field">
+                <label>定时任务开关</label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--text)" }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: "auto" }}
+                    checked={net.autoScrapeEnabled}
+                    onChange={(e) => setNet({ ...net, autoScrapeEnabled: e.target.checked })}
+                  />
+                  每天自动采集入库
+                </label>
+              </div>
+              <div className="field">
+                <label>每日触发时间（24小时制）</label>
+                <input
+                  type="time"
+                  value={net.autoScrapeTime}
+                  onChange={(e) => setNet({ ...net, autoScrapeTime: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label>定时采集源（仅显示已启用）</label>
+                <select
+                  value={net.autoScrapeSourceId}
+                  onChange={(e) => setNet({ ...net, autoScrapeSourceId: e.target.value })}
+                >
+                  {enabledScrapers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.manifest.name}
+                    </option>
+                  ))}
+                  {customSources
+                    .filter((s) => s.enabled)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}（自定义）
+                      </option>
+                    ))}
+                </select>
+                {enabledScrapers.length + customSources.filter((s) => s.enabled).length === 0 && (
+                  <span style={{ fontSize: 11, color: "var(--muted)" }}>
+                    没有已启用的采集源，请先启用采集插件或自定义采集源
+                  </span>
+                )}
+              </div>
+              <div className="field">
+                <label>每次采集页数</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={net.autoScrapePages}
+                  onChange={(e) => setNet({ ...net, autoScrapePages: Number(e.target.value) || 5 })}
+                />
+              </div>
+            </div>
+            {net.lastAutoScrapeMessage && (
+              <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
+                最近一次自动采集（{net.lastAutoScrapeAt ? new Date(net.lastAutoScrapeAt).toLocaleString() : "-"}）：{net.lastAutoScrapeMessage}
+              </p>
+            )}
+            <button
+              className="btn btn-primary"
+              style={{ marginTop: 8 }}
+              onClick={() => persistNetwork({}, "定时采集配置已保存")}
+            >
+              保存定时采集配置
             </button>
           </div>
-          <div>
-            <div className="field">
-              <label>当前 Bearer Token（用于油猴脚本 avspider-helper.user.js）</label>
-              <textarea rows={3} readOnly value={getSavedToken()} />
+
+          <div className="panel-card">
+            <div className="panel-head">
+              <h3>采集插件</h3>
+            </div>
+            <p className="panel-desc">启用后才会出现在采集源下拉列表中；禁用不会删除已入库影片。</p>
+            {scraperPlugins.length === 0 ? (
+              <p style={{ color: "var(--muted)", fontSize: 13 }}>未发现采集插件。</p>
+            ) : (
+              scraperPlugins.map(renderPluginCard)
+            )}
+          </div>
+        </>
+      )}
+
+      {section === "download" && (
+        <>
+          <div className="panel-card">
+            <div className="panel-head">
+              <h3>默认下载设置</h3>
+            </div>
+            <div className="form-grid">
+              <div className="field">
+                <label>默认下载器插件（仅显示已启用）</label>
+                <select
+                  value={net.defaultDownloaderId}
+                  onChange={(e) => setNet({ ...net, defaultDownloaderId: e.target.value })}
+                >
+                  {enabledDownloaders.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.manifest.name} ({p.id})
+                    </option>
+                  ))}
+                </select>
+                {enabledDownloaders.length === 0 && (
+                  <span style={{ fontSize: 11, color: "var(--muted)" }}>
+                    没有已启用的下载插件，请先在下方启用一个
+                  </span>
+                )}
+              </div>
+              <div className="field">
+                <label>默认保存路径（留空使用下载器默认）</label>
+                <input
+                  value={net.defaultSavePath}
+                  onChange={(e) => setNet({ ...net, defaultSavePath: e.target.value })}
+                />
+              </div>
             </div>
             <button
-              className="btn btn-secondary"
-              onClick={() => {
-                navigator.clipboard?.writeText(getSavedToken());
-                onToast("Token 已复制到剪贴板");
-              }}
+              className="btn btn-primary"
+              style={{ marginTop: 8 }}
+              onClick={() => persistNetwork({}, "默认下载设置已保存")}
             >
-              复制 Token
+              保存默认下载设置
             </button>
           </div>
+
+          <div className="panel-card">
+            <div className="panel-head">
+              <h3>下载插件</h3>
+            </div>
+            <p className="panel-desc">例如迅雷 NAS 下载器；只有启用后才会用于推送磁力链接。</p>
+            {downloaderPlugins.length === 0 ? (
+              <p style={{ color: "var(--muted)", fontSize: 13 }}>未发现下载插件。</p>
+            ) : (
+              downloaderPlugins.map(renderPluginCard)
+            )}
+          </div>
+        </>
+      )}
+
+      {section === "network" && (
+        <div className="panel-card">
+          <div className="panel-head">
+            <h3>代理、Cloudflare 过墙与连通性测试</h3>
+          </div>
+          <div className="form-grid">
+            <div className="field">
+              <label>
+                全局代理地址 (HTTP / HTTPS / SOCKS5) {net.proxyUrlConfigured ? "· 已配置" : ""}
+              </label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  value={net.proxyUrl}
+                  placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890"
+                  onChange={(e) => setNet({ ...net, proxyUrl: e.target.value })}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ whiteSpace: "nowrap" }}
+                  disabled={testingProxy}
+                  onClick={handleTestProxy}
+                >
+                  {testingProxy ? "测试中..." : "测试代理"}
+                </button>
+              </div>
+              {proxyTest && (
+                <div className={proxyTest.ok ? "ok-banner" : "error-banner"} style={{ marginTop: 6, marginBottom: 0 }}>
+                  {proxyTest.message}
+                </div>
+              )}
+            </div>
+
+            <div className="field">
+              <label>
+                FlareSolverr 求解地址 {net.cfBypass.solverUrlConfigured ? "· 已配置" : ""}
+              </label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  value={net.cfBypass.solverUrl}
+                  placeholder="例如 http://127.0.0.1:8191/v1"
+                  onChange={(e) =>
+                    setNet({ ...net, cfBypass: { ...net.cfBypass, solverUrl: e.target.value } })
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ whiteSpace: "nowrap" }}
+                  disabled={testingCf}
+                  onClick={handleTestFlareSolverr}
+                >
+                  {testingCf ? "测试中..." : "测试 CF"}
+                </button>
+              </div>
+              {cfTest && (
+                <div className={cfTest.ok ? "ok-banner" : "error-banner"} style={{ marginTop: 6, marginBottom: 0 }}>
+                  {cfTest.message}
+                </div>
+              )}
+            </div>
+
+            <div className="field">
+              <label>请求超时 (ms)</label>
+              <input
+                type="number"
+                value={net.timeoutMs}
+                onChange={(e) => setNet({ ...net, timeoutMs: Number(e.target.value) || 20000 })}
+              />
+            </div>
+            <div className="field">
+              <label>User-Agent 会话复用</label>
+              <input
+                value={net.cfBypass.userAgent}
+                onChange={(e) =>
+                  setNet({ ...net, cfBypass: { ...net.cfBypass, userAgent: e.target.value } })
+                }
+              />
+            </div>
+          </div>
+
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 8, margin: "10px 0 14px" }}>
+            <input
+              type="checkbox"
+              style={{ width: "auto" }}
+              checked={net.cfBypass.enabled}
+              onChange={(e) =>
+                setNet({ ...net, cfBypass: { ...net.cfBypass, enabled: e.target.checked } })
+              }
+            />
+            启用 Cloudflare 挑战自动绕过与 Cookie 复用
+          </label>
+
+          <div className="form-grid">
+            <div className="field">
+              <label>按站点代理覆盖（每行一条：sourceId=代理地址）</label>
+              <textarea
+                rows={2}
+                placeholder="javdb=http://127.0.0.1:7890"
+                value={siteProxiesText}
+                onChange={(e) => setSiteProxiesText(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>全局 CF Cookies（分号分隔 key=value，服务端脱敏保存）</label>
+              <textarea
+                rows={2}
+                placeholder="cf_clearance=..."
+                value={cookiesText}
+                onChange={(e) => setCookiesText(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <button
+            className="btn btn-primary"
+            style={{ marginTop: 8 }}
+            onClick={() => persistNetwork({}, "网络、代理与 CF 配置已保存")}
+          >
+            保存网络设置
+          </button>
         </div>
-      </div>
+      )}
+
+      {section === "account" && (
+        <div className="panel-card">
+          <div className="panel-head">
+            <h3>账号安全与浏览器油猴脚本令牌</h3>
+          </div>
+          <div className="form-grid">
+            <div>
+              <div className="field">
+                <label>当前密码</label>
+                <input type="password" value={oldPwd} onChange={(e) => setOldPwd(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>新密码（至少 6 位）</label>
+                <input type="password" value={newPwd} onChange={(e) => setNewPwd(e.target.value)} />
+              </div>
+              <button className="btn btn-primary" onClick={handlePasswordChange}>
+                修改登录密码
+              </button>
+            </div>
+            <div>
+              <div className="field">
+                <label>当前 Bearer Token（用于油猴脚本 avspider-helper.user.js）</label>
+                <textarea rows={3} readOnly value={getSavedToken()} />
+              </div>
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  navigator.clipboard?.writeText(getSavedToken());
+                  onToast("Token 已复制到剪贴板");
+                }}
+              >
+                复制 Token
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

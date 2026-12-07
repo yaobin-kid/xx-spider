@@ -637,10 +637,19 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   };
 
   const stepPills = [
-    "1. 列表与地址",
-    "2. 列表字段规则",
-    "3. 详情页规则",
-    "4. 磁力与网络策略",
+    "1. 基本信息",
+    "2. 列表字段",
+    "3. 详情页字段",
+    "4. 磁力链接",
+    "5. 网络与频率",
+  ];
+
+  const stepDescriptions = [
+    "填写站点地址和列表页地址，抓取列表 HTML，确认条目选择器能选中每一部影片。",
+    "在每一条影片内部提取详情链接、标题、封面等字段，然后点“测试列表规则”。",
+    "在详情页提取番号、日期、时长、片商、演员、标签和封面，然后点“测试详情规则”。",
+    "告诉程序磁力链接在哪里：详情页内直接解析，或请求接口（HTML/JSON）。",
+    "设置代理、FlareSolverr 过墙、Cookie 与请求间隔。不熟悉时保持默认即可。",
   ];
 
   return (
@@ -657,13 +666,14 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
           </button>
         ))}
       </div>
+      <p className="step-desc">{stepDescriptions[step]}</p>
+
+      <SelectorHelp />
 
       <div className="field">
         <label>采集源名称</label>
         <input value={name} placeholder="例如：JavBus 无码区" onChange={(e) => setName(e.target.value)} />
       </div>
-
-      <SelectorHelp />
 
       {step === 0 && (
         <>
@@ -1247,8 +1257,11 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 : JSON.stringify(detailResult.magnets, null, 2)}
             </div>
           )}
+        </>
+      )}
 
-          <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />
+      {step === 4 && (
+        <>
           <h4 style={{ margin: "0 0 10px" }}>网络与防风控策略</h4>
           <div className="form-grid">
             <div className="field">
@@ -1351,6 +1364,28 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
           </div>
         </>
       )}
+
+      <div className="wizard-nav">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={step === 0}
+          onClick={() => setStep((s) => Math.max(0, s - 1))}
+        >
+          上一步
+        </button>
+        <span style={{ fontSize: 12, color: "var(--muted)" }}>
+          第 {step + 1} / {stepPills.length} 步
+        </span>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={step === stepPills.length - 1}
+          onClick={() => setStep((s) => Math.min(stepPills.length - 1, s + 1))}
+        >
+          下一步
+        </button>
+      </div>
 
       <button
         type="button"
