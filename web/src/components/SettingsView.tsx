@@ -1,15 +1,26 @@
 import { useEffect, useState } from "react";
 import {
   changePassword,
+  deleteCustomSource,
   getNetworkSettings,
   getSavedToken,
+  listCustomSources,
   listPlugins,
+  runScrape,
   testFlareSolverrConnection,
   testProxyConnection,
+  updateCustomSource,
   updateNetworkSettings,
   updatePlugin,
 } from "../api";
-import type { NetworkSettings, NetworkTestResult, PluginItem, PluginSchemaField } from "../types";
+import type {
+  CustomSource,
+  NetworkSettings,
+  NetworkTestResult,
+  PluginItem,
+  PluginSchemaField,
+} from "../types";
+import { CustomSourceWizard } from "./CustomSourceWizard";
 
 interface Props {
   onToast: (msg: string) => void;
@@ -51,9 +62,17 @@ export function SettingsView({ onToast }: Props) {
   const [testingCf, setTestingCf] = useState(false);
   const [oldPwd, setOldPwd] = useState("");
   const [newPwd, setNewPwd] = useState("");
+  const [customSources, setCustomSources] = useState<CustomSource[]>([]);
+  const [editingSource, setEditingSource] = useState<CustomSource | null>(null);
+  const [wizardKey, setWizardKey] = useState(0);
+  const [collectingId, setCollectingId] = useState<string | null>(null);
 
   const loadAll = async () => {
-    const [n, p] = await Promise.all([getNetworkSettings(), listPlugins()]);
+    const [n, p, cs] = await Promise.all([
+      getNetworkSettings(),
+      listPlugins(),
+      listCustomSources(),
+    ]);
     setNet(n);
     setCookiesText(
       Object.entries(n.cfBypass.cookies || {})
@@ -66,6 +85,7 @@ export function SettingsView({ onToast }: Props) {
         .join("\n")
     );
     setPlugins(p.items);
+    setCustomSources(cs.items);
     const cfgMap: Record<string, Record<string, unknown>> = {};
     const jsonMap: Record<string, string> = {};
     for (const item of p.items) {
@@ -183,6 +203,56 @@ export function SettingsView({ onToast }: Props) {
       onToast("密码已更新，其他设备旧令牌已自动吊销");
     } catch (e) {
       onToast(e instanceof Error ? e.message : "密码修改失败");
+    }
+  };
+
+  const handleCustomSaved = async () => {
+    const res = await listCustomSources();
+    setCustomSources(res.items);
+    if (editingSource) {
+      const updated = res.items.find((it) => it.id === editingSource.id);
+      setEditingSource(updated || null);
+    } else {
+      setWizardKey((k) => k + 1);
+    }
+  };
+
+  const handleToggleCustom = async (source: CustomSource) => {
+    try {
+      const updated = await updateCustomSource(source.id, { enabled: !source.enabled });
+      setCustomSources((prev) => prev.map((it) => (it.id === source.id ? updated : it)));
+      onToast(`${source.name} 已${updated.enabled ? "启用" : "禁用"}`);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "操作失败");
+    }
+  };
+
+  const handleDeleteCustom = async (source: CustomSource) => {
+    if (!window.confirm(`确定删除采集源“${source.name}”吗？已入库影片不会删除。`)) return;
+    try {
+      await deleteCustomSource(source.id);
+      setCustomSources((prev) => prev.filter((it) => it.id !== source.id));
+      if (editingSource?.id === source.id) setEditingSource(null);
+      onToast("采集源已删除");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "删除失败");
+    }
+  };
+
+  const handleCollectCustom = async (source: CustomSource) => {
+    setCollectingId(source.id);
+    try {
+      const pages = source.definition?.behavior?.maxPagesPerRun || 1;
+      const res = await runScrape({ sourceId: source.id, pages, skipExisting: true });
+      const noMagnet = res.noMagnetSkipped ?? 0;
+      onToast(
+        `采集完成：新增 ${res.savedCount} 部，跳过 ${res.skippedCount ?? 0} 部` +
+          (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "")
+      );
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "采集失败");
+    } finally {
+      setCollectingId(null);
     }
   };
 
@@ -359,6 +429,13 @@ export function SettingsView({ onToast }: Props) {
                     {p.manifest.name} ({p.id})
                   </option>
                 ))}
+              {customSources
+                .filter((s) => s.enabled)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}（自定义）
+                  </option>
+                ))}
             </select>
           </div>
           <div className="field">
@@ -473,6 +550,102 @@ export function SettingsView({ onToast }: Props) {
             </div>
           );
         })}
+      </div>
+
+      <div className="panel-card">
+        <h3>自定义采集源（分步录入规则）</h3>
+        <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 0 }}>
+          按向导分步配置：列表地址 → 抓取 HTML 并测试列表字段 → 配置详情字段 → 配置磁力
+          HTML/接口规则与网络防风控策略。采集入库时只有拿到磁力链接的影片才会保存。
+        </p>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setEditingSource(null);
+              setWizardKey((k) => k + 1);
+            }}
+          >
+            + 新建采集源
+          </button>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() =>
+              listCustomSources()
+                .then((res) => setCustomSources(res.items))
+                .catch((e) => onToast(e instanceof Error ? e.message : "刷新失败"))
+            }
+          >
+            刷新列表
+          </button>
+        </div>
+
+        {customSources.length === 0 ? (
+          <p style={{ color: "var(--muted)", fontSize: 13 }}>
+            暂无自定义采集源，点击“新建采集源”按向导录入第一个站点。
+          </p>
+        ) : (
+          customSources.map((source) => (
+            <div
+              key={source.id}
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 12,
+                padding: "12px 14px",
+                marginBottom: 10,
+                background: "var(--bg)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div>
+                <strong>{source.name}</strong>
+                <span className="tag-chip" style={{ marginLeft: 8 }}>
+                  {source.enabled ? "已启用" : "已禁用"}
+                </span>
+                <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
+                  {source.id} · 列表规则 {Object.keys(source.definition?.list?.fields || {}).length} 项 ·
+                  磁力方式 {source.definition?.detail?.magnets?.mode || "html"}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={collectingId === source.id}
+                  onClick={() => handleCollectCustom(source)}
+                >
+                  {collectingId === source.id ? "采集中..." : "采集此源"}
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={() => setEditingSource(source)}>
+                  编辑
+                </button>
+                <button
+                  className={`btn btn-sm ${source.enabled ? "btn-secondary" : "btn-primary"}`}
+                  onClick={() => handleToggleCustom(source)}
+                >
+                  {source.enabled ? "禁用" : "启用"}
+                </button>
+                <button className="btn btn-danger btn-sm" onClick={() => handleDeleteCustom(source)}>
+                  删除
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+
+        <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />
+        <h4 style={{ margin: "0 0 12px" }}>
+          {editingSource ? `编辑采集源：${editingSource.name}` : "新建采集源向导"}
+        </h4>
+        <CustomSourceWizard
+          key={editingSource ? editingSource.id : `new-${wizardKey}`}
+          editing={editingSource}
+          onToast={onToast}
+          onSaved={handleCustomSaved}
+        />
       </div>
 
       <div className="panel-card">

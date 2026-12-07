@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..db import Database, utc_now_iso
@@ -18,13 +19,28 @@ from ..models import (
     MovieListResponse,
     MovieSummaryOut,
 )
+from .custom_scraper_service import CustomScraperService
 from .network_service import NetworkService
-from .plugin_manager import PluginManager
+from .plugin_manager import PluginError, PluginManager
 from .storage_service import StorageService
 
 logger = logging.getLogger(__name__)
 
 BTIH_RE = re.compile(r"xt=urn:btih:([A-Za-z0-9]{32,40})", re.IGNORECASE)
+# 新增数据标识窗口：入库 7 天内视为 NEW
+NEW_WINDOW = timedelta(days=7)
+
+
+def _is_recent(created_at: str, window: timedelta = NEW_WINDOW) -> bool:
+    if not created_at:
+        return False
+    try:
+        created = datetime.fromisoformat(created_at)
+    except ValueError:
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - created <= window
 
 
 def extract_info_hash(magnet_uri: str) -> str:
@@ -59,11 +75,13 @@ class MovieService:
         storage: StorageService,
         network: NetworkService,
         plugins: PluginManager,
+        custom: CustomScraperService,
     ) -> None:
         self.db = db
         self.storage = storage
         self.network = network
         self.plugins = plugins
+        self.custom = custom
         self._scraping = False
 
     def _row_to_summary(
@@ -98,6 +116,7 @@ class MovieService:
             tags=tags,
             downloadStatus=row["download_status"],
             magnetCount=magnet_count,
+            isNew=_is_recent(row["created_at"]),
             createdAt=row["created_at"],
             updatedAt=row["updated_at"],
         )
@@ -494,6 +513,17 @@ class MovieService:
         finally:
             self._scraping = False
 
+    async def _execute_source(
+        self,
+        source_id: str,
+        payload: dict[str, Any],
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Route to a built-in plugin or a user-defined custom source."""
+        if source_id.startswith("custom_"):
+            return await self.custom.execute(source_id, payload)
+        return await self.plugins.execute_scraper(source_id, payload)
+
     async def _run_scrape_impl(
         self,
         *,
@@ -508,18 +538,31 @@ class MovieService:
         skip_existing: bool | None = None,
     ) -> dict[str, Any]:
         """Run a scraper plugin across 1..N pages, skipping existing movies when configured."""
-        manifest, _, raw_cfg = self.plugins.get_plugin("scraper", source_id)
-        context = self.network.build_scrape_context(
-            source_id=source_id,
-            requires_proxy=bool(manifest.get("requiresProxy", True)),
-            requires_cf_bypass=bool(manifest.get("requiresCfBypass", False)),
-        )
+        is_custom = source_id.startswith("custom_")
+        if is_custom:
+            try:
+                definition = self.custom.ensure_definition(source_id)
+            except ValueError as exc:
+                raise PluginError(str(exc)) from exc
+            raw_cfg: dict[str, Any] = {}
+            context: dict[str, Any] = {}
+            default_pages = max(
+                1, min(definition.behavior.maxPagesPerRun, definition.list.maxPages or 1)
+            )
+        else:
+            manifest, _, raw_cfg = self.plugins.get_plugin("scraper", source_id)
+            context = self.network.build_scrape_context(
+                source_id=source_id,
+                requires_proxy=bool(manifest.get("requiresProxy", True)),
+                requires_cf_bypass=bool(manifest.get("requiresCfBypass", False)),
+            )
+            default_pages = int(raw_cfg.get("pagesPerRun") or 1)
 
         if action == "detail":
             total_pages = 1
         else:
-            cfg_pages = int(raw_cfg.get("pagesPerRun") or 1)
-            total_pages = max(1, min(int(pages if pages is not None else cfg_pages), 20))
+            selected_pages = pages if pages is not None else default_pages
+            total_pages = max(1, min(int(selected_pages), 20))
 
         effective_skip = (
             bool(raw_cfg.get("skipExisting", True))
@@ -529,15 +572,16 @@ class MovieService:
 
         saved_ids: list[int] = []
         skipped_count = 0
+        no_magnet_skipped = 0
         detail_failures = 0
         errors: list[str] = []
-        # JavDB 详情页对并发非常敏感，串行 + 轻微间隔可避免 429/重定向风暴
+        # 详情页对并发非常敏感，串行 + 轻微间隔可避免 429/重定向风暴
         sem = asyncio.Semaphore(1)
         last_page = page
         last_has_more = False
 
         async def _process_item(item: dict[str, Any]) -> None:
-            nonlocal skipped_count, detail_failures
+            nonlocal skipped_count, detail_failures, no_magnet_skipped
             async with sem:
                 try:
                     ext_id = str(item.get("externalId") or "").strip()
@@ -558,7 +602,7 @@ class MovieService:
                     ):
                         try:
                             await asyncio.sleep(0.3)
-                            detail_res = await self.plugins.execute_scraper(
+                            detail_res = await self._execute_source(
                                 source_id,
                                 {
                                     "action": "detail",
@@ -566,8 +610,11 @@ class MovieService:
                                     "keyword": keyword,
                                     "page": 1,
                                     "externalId": ext_id,
+                                    "detailUrl": str(item.get("detailUrl") or ""),
+                                    "listItem": item,
                                     "context": context,
                                 },
+                                context,
                             )
                             detail_items = detail_res.get("items") or []
                             if detail_items:
@@ -575,6 +622,17 @@ class MovieService:
                         except Exception as detail_exc:
                             detail_failures += 1
                             logger.warning("详情补抓失败 %s/%s: %s", source_id, ext_id, detail_exc)
+
+                    # 仅在采集入库场景强制“有磁力才入库”，避免本地库出现无法下载的空条目
+                    if action == "list":
+                        valid_magnets = [
+                            m
+                            for m in (item.get("magnets") or [])
+                            if str(m.get("uri") or "").strip().startswith("magnet:")
+                        ]
+                        if not valid_magnets:
+                            no_magnet_skipped += 1
+                            return
 
                     movie_id = await self.save_scraped_item(source_id, item)
                     saved_ids.append(movie_id)
@@ -591,7 +649,7 @@ class MovieService:
                 "externalId": external_id,
                 "context": context,
             }
-            res = await self.plugins.execute_scraper(source_id, payload)
+            res = await self._execute_source(source_id, payload, context)
             items = list(res.get("items") or [])
             last_has_more = bool(res.get("hasMore", False))
             if items:
@@ -606,6 +664,7 @@ class MovieService:
             "hasMore": last_has_more,
             "savedCount": len(saved_ids),
             "skippedCount": skipped_count,
+            "noMagnetSkipped": no_magnet_skipped,
             "detailFailedCount": detail_failures,
             "savedMovieIds": saved_ids,
             "errors": errors,
@@ -633,11 +692,13 @@ class MovieService:
         return await self.save_scraped_item(req.sourceId, item)
 
     def list_sources(self) -> list[dict[str, str]]:
-        """Return enabled scraper sources and existing DB sources."""
+        """Return enabled scraper sources, custom sources, and existing DB sources."""
         seen: dict[str, str] = {}
         for p in self.plugins.list_plugins("scraper"):
             if p.get("enabled"):
                 seen[p["id"]] = str(p["manifest"].get("name") or p["id"])
+        for item in self.custom.list_source_summaries():
+            seen[item["id"]] = item["name"]
         with self.db.session() as conn:
             rows = conn.execute("SELECT DISTINCT source_id FROM movies ORDER BY source_id").fetchall()
             for r in rows:

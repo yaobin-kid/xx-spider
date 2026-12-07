@@ -1,4 +1,7 @@
 import type {
+  CustomDefinition,
+  CustomSource,
+  CustomTestResult,
   DownloadHistoryResponse,
   DownloadTask,
   LoginResponse,
@@ -210,6 +213,7 @@ export function runScrape(payload: {
 }): Promise<{
   savedCount: number;
   skippedCount?: number;
+  noMagnetSkipped?: number;
   detailFailedCount?: number;
   errors: string[];
 }> {
@@ -224,5 +228,70 @@ export function runScrape(payload: {
       skipExisting: payload.skipExisting ?? true,
       fetchDetails: true,
     }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 自定义采集源
+// ---------------------------------------------------------------------------
+
+export function listCustomSources(): Promise<{ items: CustomSource[] }> {
+  return request<{ items: CustomSource[] }>("/api/custom-sources");
+}
+
+export function createCustomSource(payload: {
+  name: string;
+  enabled: boolean;
+  definition: CustomDefinition;
+}): Promise<CustomSource> {
+  return request<CustomSource>("/api/custom-sources", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCustomSource(
+  sourceId: string,
+  payload: { name?: string; enabled?: boolean; definition?: CustomDefinition }
+): Promise<CustomSource> {
+  return request<CustomSource>(`/api/custom-sources/${sourceId}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteCustomSource(sourceId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/custom-sources/${sourceId}`, { method: "DELETE" });
+}
+
+export function fetchCustomHtml(
+  url: string,
+  definition?: CustomDefinition
+): Promise<{ ok: boolean; message: string; html: string }> {
+  return request("/api/custom-sources/fetch-html", {
+    method: "POST",
+    body: JSON.stringify({ url, definition: definition ?? null }),
+  });
+}
+
+export function testCustomList(
+  definition: CustomDefinition,
+  page = 1,
+  url = ""
+): Promise<CustomTestResult> {
+  return request<CustomTestResult>("/api/custom-sources/test-list", {
+    method: "POST",
+    body: JSON.stringify({ definition, page, url }),
+  });
+}
+
+export function testCustomDetail(
+  definition: CustomDefinition,
+  detailUrl: string,
+  listItem: Record<string, unknown> = {}
+): Promise<CustomTestResult> {
+  return request<CustomTestResult>("/api/custom-sources/test-detail", {
+    method: "POST",
+    body: JSON.stringify({ definition, detailUrl, listItem }),
   });
 }

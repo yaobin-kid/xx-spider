@@ -1,0 +1,302 @@
+"""Tests for user-defined custom scraper sources (rules, API magnets, gating)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from server.app.config import Settings
+from server.app.main import create_app
+from server.app.models import CustomSourceDefinition, MagnetConfig
+
+
+@pytest.fixture()
+def test_client(tmp_path: Path) -> TestClient:
+    data_dir = tmp_path / "data"
+    settings = Settings(
+        repo_root=REPO_ROOT,
+        data_dir=data_dir,
+        db_path=data_dir / "db" / "test.db",
+        covers_dir=data_dir / "covers",
+        details_dir=data_dir / "details",
+        plugins_dir=REPO_ROOT / "server" / "plugins",
+        web_dist_dir=REPO_ROOT / "web" / "dist",
+        secret_key="test-secret-key-for-custom-sources",
+        token_ttl_seconds=3600,
+        default_admin_user="admin",
+        default_admin_password="test-password-123",
+        enable_scheduler=False,
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        yield client
+
+
+def _login_headers(client: TestClient) -> dict[str, str]:
+    resp = client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    assert resp.status_code == 200
+    return {"Authorization": f"Bearer {resp.json()['token']}"}
+
+
+LIST_HTML = """
+<html><body>
+  <div class="item">
+    <a class="title" href="http://mock.local/detail/AAA-001">AAA-001 标题一</a>
+    <img class="cover" src="/covers/aaa.jpg" title="AAA-001 标题一">
+    <span class="date">2026-12-01</span>
+  </div>
+  <div class="item">
+    <a class="title" href="http://mock.local/detail/BBB-002">BBB-002 标题二</a>
+    <img class="cover" src="/covers/bbb.jpg" title="BBB-002 标题二">
+    <span class="date">2026-12-02</span>
+  </div>
+  <a id="next" href="/page/2">下一页</a>
+</body></html>
+"""
+
+DETAIL_WITH_MAGNET = """
+<html><body>
+  <h1>AAA-001 标题一</h1>
+  <div class="meta">
+    <p class="code">識別碼: AAA-001</p>
+    <p class="date">2026-12-01</p>
+    <p class="studio">测试片商</p>
+  </div>
+  <div class="actors"><a class="star">演员甲</a><a class="star">演员乙</a></div>
+  <div class="tags"><a class="tag">标签一</a><a class="tag">标签二</a></div>
+  <div class="bigImage"><img src="/covers/aaa_big.jpg"></div>
+  <script>var gid = 12561856971; var uc = 1;</script>
+</body></html>
+"""
+
+DETAIL_WITHOUT_MAGNET = """
+<html><body>
+  <h1>BBB-002 标题二</h1>
+  <div class="meta"><p class="code">識別碼: BBB-002</p></div>
+</body></html>
+"""
+
+AJAX_MAGNET_HTML = """
+<table>
+<tr><td><a href="magnet:?xt=urn:btih:062FC78041166BB305AE2935331F8EB1FCDB231D">磁力一.mp4</a></td>
+<td>4.08GB</td><td>2026-11-28</td></tr>
+<tr><td><a href="magnet:?xt=urn:btih:D8A0519BA13B3ECC63E39ADB371CB9E6DF2E2AAA">磁力二.mp4</a></td>
+<td>1005.11MB</td><td>2026-11-27</td></tr>
+</table>
+"""
+
+DEFINITION = {
+    "baseUrl": "http://mock.local",
+    "list": {
+        "urlTemplate": "http://mock.local/list/page/{page}",
+        "firstPageUrl": "http://mock.local/list",
+        "itemSelector": "div.item",
+        "fields": {
+            "detailUrl": {"selector": "a.title", "attr": "href"},
+            "title": {"selector": "a.title", "attr": "text"},
+            "code": {"selector": "span.date", "attr": "text", "regex": "(\\d{4}-\\d{2}-\\d{2})"},
+            "coverUrl": {"selector": "img.cover", "attr": "src"},
+            "releaseDate": {"selector": "span.date", "attr": "text"},
+        },
+        "hasMoreSelector": "a#next",
+        "maxPages": 1,
+    },
+    "detail": {
+        "enabled": True,
+        "fields": {
+            "code": {"selector": "p.code", "attr": "text", "regex": "[:：]\\s*(\\S+)"},
+            "title": {"selector": "h1", "attr": "text"},
+            "releaseDate": {"selector": "p.date", "attr": "text"},
+            "studio": {"selector": "p.studio", "attr": "text"},
+            "actors": {"selector": "div.actors a.star", "attr": "text", "multiple": True},
+            "tags": {"selector": "div.tags a.tag", "attr": "text", "multiple": True},
+            "coverUrl": {"selector": "div.bigImage img", "attr": "src"},
+        },
+        "magnets": {
+            "mode": "ajax-html",
+            "request": {
+                "urlTemplate": "http://mock.local/ajax/magnets?gid={gid}&uc={uc}&floor={floor}",
+                "method": "GET",
+            },
+            "vars": [
+                {"name": "gid", "source": "detail-html", "regex": "gid\\s*=\\s*(\\d+)"},
+                {"name": "uc", "source": "detail-html", "regex": "uc\\s*=\\s*(\\d+)"},
+                {"name": "floor", "source": "random", "min": 1, "max": 10},
+            ],
+            "itemSelector": "tr",
+            "magnetSelector": "a[href^='magnet:']",
+            "sizeSelector": "td:nth-of-type(2)",
+        },
+    },
+    "network": {"useProxy": False, "useFlareSolverr": False, "retries": 0},
+    "behavior": {"minDelayMs": 0, "maxDelayMs": 0, "pageDelayMs": 0, "requestsPerMinute": 100},
+}
+
+
+def _install_fake_fetch(client: TestClient) -> None:
+    service = client.app.state.container.custom_scraper
+
+    async def fake_fetch(url: str, **kwargs: Any) -> str:
+        if "ajax/magnets" in url:
+            if "gid=&" in url or url.endswith("gid="):
+                return "<table></table>"
+            return AJAX_MAGNET_HTML
+        if "/detail/" in url:
+            return DETAIL_WITH_MAGNET if "AAA-001" in url else DETAIL_WITHOUT_MAGNET
+        if "/list" in url:
+            return LIST_HTML
+        raise AssertionError(f"unexpected url: {url}")
+
+    service._fetch_text = fake_fetch  # type: ignore[method-assign]
+
+
+def test_custom_source_crud(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "测试采集源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    source = created.json()
+    assert source["id"].startswith("custom_")
+    assert source["enabled"] is True
+
+    listed = test_client.get("/api/custom-sources", headers=headers)
+    assert listed.status_code == 200
+    assert len(listed.json()["items"]) == 1
+
+    updated = test_client.put(
+        f"/api/custom-sources/{source['id']}",
+        json={"name": "改名后的采集源", "enabled": False},
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "改名后的采集源"
+    assert updated.json()["enabled"] is False
+
+    deleted = test_client.delete(f"/api/custom-sources/{source['id']}", headers=headers)
+    assert deleted.status_code == 200
+    assert test_client.get("/api/custom-sources", headers=headers).json()["items"] == []
+
+
+def test_custom_source_test_endpoints(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    list_test = test_client.post(
+        "/api/custom-sources/test-list",
+        json={"definition": DEFINITION, "page": 1},
+        headers=headers,
+    )
+    assert list_test.status_code == 200
+    body = list_test.json()
+    assert body["ok"] is True
+    assert body["itemCount"] == 2
+    assert body["items"][0]["title"].startswith("AAA-001")
+
+    detail_test = test_client.post(
+        "/api/custom-sources/test-detail",
+        json={
+            "definition": DEFINITION,
+            "detailUrl": "http://mock.local/detail/AAA-001",
+            "listItem": body["items"][0],
+        },
+        headers=headers,
+    )
+    assert detail_test.status_code == 200
+    detail_body = detail_test.json()
+    assert detail_body["ok"] is True
+    assert detail_body["fields"]["actors"] == ["演员甲", "演员乙"]
+    assert len(detail_body["magnets"]) == 2
+    assert detail_body["magnets"][0]["sizeBytes"] > 0
+
+
+def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "测试采集源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    source_id = created.json()["id"]
+
+    sources = test_client.get("/api/sources", headers=headers).json()["items"]
+    assert any(s["id"] == source_id for s in sources)
+
+    run = test_client.post(
+        "/api/scrape/run",
+        json={
+            "sourceId": source_id,
+            "action": "list",
+            "page": 1,
+            "pages": 1,
+            "skipExisting": True,
+            "fetchDetails": True,
+        },
+        headers=headers,
+    )
+    assert run.status_code == 200
+    body = run.json()
+    # BBB-002 没有磁力链接，必须不入库
+    assert body["savedCount"] == 1
+    assert body["noMagnetSkipped"] == 1
+
+    movies = test_client.get(f"/api/movies?sourceId={source_id}", headers=headers).json()
+    assert movies["total"] == 1
+    movie = movies["items"][0]
+    assert movie["code"] == "AAA-001"
+    assert movie["hasMagnet"] is True
+    assert movie["magnetCount"] == 2
+    assert movie["actors"] == ["演员甲", "演员乙"]
+    assert movie["isNew"] is True
+
+
+def test_magnet_json_api_paths(test_client: TestClient) -> None:
+    service = test_client.app.state.container.custom_scraper
+    cfg = MagnetConfig(
+        mode="json",
+        itemsPath="data.list",
+        magnetPath="magnet",
+        namePath="name",
+        sizePath="size",
+        sizeBytesPath="bytes",
+    )
+    magnets = service.parse_magnet_json(
+        {
+            "data": {
+                "list": [
+                    {
+                        "magnet": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+                        "name": "API 磁力",
+                        "size": "1.5GB",
+                        "bytes": 1610612736,
+                    },
+                    {"magnet": "not-a-magnet", "name": "无效"},
+                ]
+            }
+        },
+        cfg,
+    )
+    assert len(magnets) == 1
+    assert magnets[0]["name"] == "API 磁力"
+    assert magnets[0]["sizeBytes"] == 1610612736
+
+
+def test_custom_source_definition_accepts_api_magnet_vars() -> None:
+    definition = CustomSourceDefinition.model_validate(DEFINITION)
+    assert definition.detail.magnets.mode == "ajax-html"
+    assert definition.detail.magnets.vars[0].source == "detail-html"
+    assert definition.list.fields["detailUrl"].attr == "href"

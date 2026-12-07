@@ -6,13 +6,21 @@ struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
+        // proposal.width 可能为 nil/infinity（例如放在 ScrollView 内），
+        // 直接使用 .infinity 会让整个页面布局异常，这里回退到安全宽度。
+        let fallbackWidth: CGFloat = 320
+        let maxWidth: CGFloat
+        if let width = proposal.width, width.isFinite, width > 0 {
+            maxWidth = width
+        } else {
+            maxWidth = fallbackWidth
+        }
         var curX: CGFloat = 0
         var curY: CGFloat = 0
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
             if curX + size.width > maxWidth, curX > 0 {
                 curX = 0
                 curY += rowHeight + spacing
@@ -28,15 +36,19 @@ struct FlowLayout: Layout {
         var curX = bounds.minX
         var curY = bounds.minY
         var rowHeight: CGFloat = 0
+        let maxWidth = max(bounds.width, 1)
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
             if curX + size.width > bounds.maxX, curX > bounds.minX {
                 curX = bounds.minX
                 curY += rowHeight + spacing
                 rowHeight = 0
             }
-            subview.place(at: CGPoint(x: curX, y: curY), proposal: .unspecified)
+            subview.place(
+                at: CGPoint(x: curX, y: curY),
+                proposal: ProposedViewSize(width: size.width, height: size.height)
+            )
             curX += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
@@ -130,26 +142,25 @@ struct MovieDetailView: View {
 
     private func heroHeader(detail: MovieDetail) -> some View {
         ZStack(alignment: .bottom) {
-            Group {
-                if let coverImage {
-                    Image(uiImage: coverImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(height: 280)
-                        .clipped()
-                        .blur(radius: 22)
-                        .overlay(Color.black.opacity(0.45))
-                } else {
-                    Color(white: 0.1).frame(height: 280)
+            Color(white: 0.1)
+                .frame(height: 280)
+                .overlay {
+                    if let coverImage {
+                        Image(uiImage: coverImage)
+                            .resizable()
+                            .scaledToFill()
+                    }
                 }
-            }
-            .overlay(
-                LinearGradient(
-                    colors: [.clear, Color(red: 0.04, green: 0.05, blue: 0.08)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                .clipped()
+                .blur(radius: 22)
+                .overlay(Color.black.opacity(0.45))
+
+            LinearGradient(
+                colors: [.clear, Color(red: 0.04, green: 0.05, blue: 0.08)],
+                startPoint: .top,
+                endPoint: .bottom
             )
+            .frame(height: 280)
 
             Group {
                 if let coverImage {
@@ -163,11 +174,14 @@ struct MovieDetailView: View {
                     }
                 }
             }
-            .frame(height: 230)
+            .frame(width: 156, height: 230)
             .cornerRadius(14)
             .shadow(color: .black.opacity(0.6), radius: 16, y: 8)
             .padding(.bottom, 12)
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: 280)
+        .clipped()
     }
 
     private func titleAndBadges(detail: MovieDetail) -> some View {
@@ -186,6 +200,7 @@ struct MovieDetailView: View {
                     HStack(spacing: 4) {
                         Text(detail.code.isEmpty ? detail.externalId : detail.code)
                             .font(.caption.monospaced().bold())
+                            .lineLimit(1)
                         Image(systemName: "doc.on.doc")
                             .font(.system(size: 10))
                     }
@@ -194,6 +209,16 @@ struct MovieDetailView: View {
                     .background(Color.blue.opacity(0.2))
                     .foregroundStyle(.blue)
                     .clipShape(Capsule())
+                }
+
+                if detail.isNew == true {
+                    Text("NEW")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.pink.opacity(0.9))
+                        .foregroundStyle(.white)
+                        .clipShape(Capsule())
                 }
 
                 if detail.ratingScore > 0 {
@@ -352,11 +377,15 @@ struct MovieDetailView: View {
                         Text(magnet.fileName.isEmpty ? magnet.infoHash : magnet.fileName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
 
                         Text(magnet.magnetUri)
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
                         HStack(spacing: 10) {
                             Button {
@@ -431,7 +460,7 @@ struct MovieDetailView: View {
             let task = try await api.pushDownload(movieId: movieId, magnetId: magnetId)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             showToast("\(statusDisplayName(task.status)): \(task.message)")
-            detail = try await api.fetchMovieDetail(id: movieId, markViewed: false)
+            detail = try await api.fetchMovieDetail(id: movieId, markViewed: false, forceRefresh: true)
             onUpdated?()
         } catch {
             showToast(error.localizedDescription)

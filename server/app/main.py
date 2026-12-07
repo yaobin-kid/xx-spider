@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Settings
 from .deps import create_container
-from .routers import auth, downloads, movies, settings as settings_router
+from .routers import auth, custom_sources, downloads, movies, settings as settings_router
 
 
 def create_app(custom_settings: Settings | None = None) -> FastAPI:
@@ -53,6 +53,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.include_router(movies.router)
     app.include_router(downloads.router)
     app.include_router(settings_router.router)
+    app.include_router(custom_sources.router)
 
     web_dist = container.settings.web_dist_dir
     if web_dist.is_dir() and (web_dist / "index.html").is_file():

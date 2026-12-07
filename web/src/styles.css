@@ -484,10 +484,92 @@ th {
 
 .badge-viewed-overlay {
   position: absolute;
-  top: 8px;
+  top: 34px;
   left: 8px;
   background: rgba(16, 185, 129, 0.9);
   color: #fff;
+}
+
+.badge-new {
+  background: rgba(236, 72, 153, 0.18);
+  color: #f9a8d4;
+  border: 1px solid rgba(236, 72, 153, 0.45);
+}
+
+.badge-new-overlay {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(236, 72, 153, 0.92);
+  color: #fff;
+  letter-spacing: 0.5px;
+}
+
+.step-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.step-pill.active {
+  border-color: var(--primary);
+  color: var(--text);
+  background: rgba(59, 130, 246, 0.16);
+}
+
+.step-pill.done {
+  border-color: rgba(16, 185, 129, 0.6);
+  color: #a7f3d0;
+}
+
+.rule-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 88px 56px 56px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.rule-row input,
+.rule-row select {
+  min-width: 0;
+}
+
+.preview-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #cbd5e1;
+}
+
+@media (max-width: 720px) {
+  .rule-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .step-bar {
+    gap: 6px;
+  }
 }
 
 .badge-score-overlay {

@@ -1,0 +1,971 @@
+"""User-configurable scraper engine: CSS rules, API magnets, pacing and CRUD.
+
+The engine is driven by :class:`~server.app.models.CustomSourceDefinition` so a
+new source can be created from the web UI step by step without writing code.
+It supports:
+
+* list pages built from URL templates (``{page}`` / ``{keyword}``),
+* CSS extraction rules for list and detail fields,
+* magnet collection from HTML, AJAX HTML fragments or JSON APIs,
+* request template variables harvested from detail HTML / list item fields,
+* per-source proxy, FlareSolverr, cookie and User-Agent configuration,
+* human-like pacing with jitter, per-minute throttling and retry backoff.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import random
+import re
+import time
+import uuid
+from collections import deque
+from datetime import datetime
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from bs4 import BeautifulSoup
+
+from ..db import Database, utc_now_iso
+from ..models import (
+    CustomSourceDefinition,
+    CustomSourcePayload,
+    CustomSourceUpdatePayload,
+    FieldRule,
+    MagnetConfig,
+)
+from .network_service import NetworkService
+
+logger = logging.getLogger(__name__)
+
+SIZE_RE = re.compile(r"([\d.]+)\s*(TB|GB|MB|KB|B)\b", re.IGNORECASE)
+CF_MARKERS = (
+    "just a moment...",
+    "cf-browser-verification",
+    "checking your browser before accessing",
+    "_cf_chl_opt",
+    "attention required! | cloudflare",
+)
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+BROWSER_HEADERS = {
+    "Accept": (
+        "text/html,application/xhtml+xml,application/xml;q=0.9,"
+        "image/avif,image/webp,image/apng,*/*;q=0.8"
+    ),
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Upgrade-Insecure-Requests": "1",
+}
+URL_ATTRS = {"href", "src", "data-src", "data-original", "poster", "action"}
+
+# 用户规则里允许直接使用的标准字段，其余键会原样保留在 item 中
+FIELD_ALIASES = {
+    "external_id": "externalId",
+    "detail_url": "detailUrl",
+    "cover_url": "coverUrl",
+    "cover_referer": "coverReferer",
+    "release_date": "releaseDate",
+    "rating_score": "ratingScore",
+}
+
+LIST_REQUIRED_FIELDS = ("detailUrl", "title")
+
+
+def parse_size_bytes(text: str) -> int:
+    """Convert human readable size text (e.g. ``4.08GB``) into bytes."""
+    match = SIZE_RE.search(text or "")
+    if not match:
+        return 0
+    value = float(match.group(1))
+    unit = match.group(2).upper()
+    factor = {"TB": 1024**4, "GB": 1024**3, "MB": 1024**2, "KB": 1024, "B": 1}[unit]
+    return int(value * factor)
+
+
+def get_json_path(data: Any, path: str) -> Any:
+    """Read a dotted path (with list indexes) from decoded JSON."""
+    if not path:
+        return data
+    cur = data
+    for part in path.split("."):
+        if part == "":
+            continue
+        if isinstance(cur, dict):
+            cur = cur.get(part)
+        elif isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+        if cur is None:
+            return None
+    return cur
+
+
+def _as_rule(rule: Any) -> FieldRule:
+    if isinstance(rule, FieldRule):
+        return rule
+    if isinstance(rule, dict):
+        return FieldRule.model_validate(rule)
+    if isinstance(rule, str):
+        return FieldRule(selector=rule)
+    return FieldRule()
+
+
+def _apply_regex(value: str, pattern: str, group: int) -> str:
+    if not pattern:
+        return value
+    try:
+        match = re.search(pattern, value, re.IGNORECASE | re.DOTALL)
+    except re.error:
+        return value
+    if not match:
+        return ""
+    try:
+        if match.lastindex and group <= match.lastindex:
+            return match.group(group)
+        return match.group(0)
+    except IndexError:
+        return match.group(0)
+
+
+def extract_value(
+    node: Any,
+    rule: Any,
+    base_url: str,
+    *,
+    default_attr: str = "text",
+) -> Any:
+    """Extract one value (or a list when ``multiple``) using a field rule."""
+    r = _as_rule(rule)
+    attr = r.attr or default_attr
+    selector = r.selector.strip()
+    try:
+        elements = node.select(selector) if selector else [node]
+    except Exception:
+        elements = [node]
+
+    def one(el: Any) -> str:
+        if attr == "text":
+            raw = el.get_text(" ", strip=True)
+        elif attr == "html":
+            raw = el.decode_contents() if hasattr(el, "decode_contents") else str(el)
+        else:
+            raw = el.get(attr) or ""
+        raw = str(raw).strip()
+        raw = _apply_regex(raw, r.regex, r.group)
+        if r.url is True or (r.url is None and attr in URL_ATTRS):
+            if raw:
+                raw = urljoin(base_url, raw)
+        return raw.strip()
+
+    if r.multiple:
+        values: list[str] = []
+        for el in elements:
+            value = one(el)
+            if value and value not in values:
+                values.append(value)
+        return values
+
+    if not elements:
+        return [] if r.multiple else (r.default or "")
+    value = one(elements[0])
+    return value if value else (r.default or "")
+
+
+def _to_text(value: Any) -> str:
+    if isinstance(value, list):
+        return value[0] if value else ""
+    return str(value or "").strip()
+
+
+def _to_list(value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    text = str(value or "").strip()
+    return [text] if text else []
+
+
+def normalize_movie_item(raw: dict[str, Any], *, detail_url: str = "", list_url: str = "") -> dict[str, Any]:
+    """Map user-defined field keys onto the standard movie item contract."""
+    mapped: dict[str, Any] = {}
+    for key, value in raw.items():
+        mapped[FIELD_ALIASES.get(key, key)] = value
+
+    final_detail_url = _to_text(mapped.get("detailUrl")) or detail_url
+    title = _to_text(mapped.get("title"))
+    code = _to_text(mapped.get("code"))
+    external_id = _to_text(mapped.get("externalId"))
+    if not external_id:
+        path = urlparse(final_detail_url).path.rstrip("/")
+        external_id = path.split("/")[-1] if path else ""
+    if not external_id:
+        basis = final_detail_url or title or code
+        external_id = hashlib.sha1(basis.encode("utf-8")).hexdigest()[:16] if basis else uuid.uuid4().hex[:16]
+    if not title:
+        title = code or external_id
+
+    actors = _to_list(mapped.get("actors"))
+    tags = _to_list(mapped.get("tags"))
+    rating_score = mapped.get("ratingScore") or 0.0
+    try:
+        rating_score = float(rating_score)
+    except (TypeError, ValueError):
+        rating_score = 0.0
+
+    magnets_raw = mapped.get("magnets")
+    magnets: list[dict[str, Any]] = []
+    if isinstance(magnets_raw, list):
+        for mag in magnets_raw:
+            if not isinstance(mag, dict):
+                continue
+            uri = str(mag.get("uri") or "").strip()
+            if not uri.startswith("magnet:"):
+                continue
+            magnets.append(
+                {
+                    "uri": uri,
+                    "name": str(mag.get("name") or "").strip(),
+                    "sizeText": str(mag.get("sizeText") or "").strip(),
+                    "sizeBytes": int(mag.get("sizeBytes") or 0),
+                }
+            )
+
+    return {
+        "externalId": external_id,
+        "title": title,
+        "code": code,
+        "releaseDate": _to_text(mapped.get("releaseDate")),
+        "duration": _to_text(mapped.get("duration")),
+        "studio": _to_text(mapped.get("studio")),
+        "rating": _to_text(mapped.get("rating")),
+        "ratingScore": rating_score,
+        "actors": actors,
+        "tags": tags,
+        "detailUrl": final_detail_url,
+        "coverUrl": _to_text(mapped.get("coverUrl")),
+        "coverReferer": _to_text(mapped.get("coverReferer")) or final_detail_url or list_url,
+        "detailHtml": str(mapped.get("detailHtml") or ""),
+        "magnets": magnets,
+    }
+
+
+class _Throttle:
+    """Per-source pacing state used to mimic human browsing."""
+
+    def __init__(self) -> None:
+        self.last_at: float = 0.0
+        self.recent: deque[float] = deque()
+
+
+class CustomScraperService:
+    """CRUD plus execution for user-defined web scrapers."""
+
+    def __init__(self, db: Database, network: NetworkService) -> None:
+        self.db = db
+        self.network = network
+        self._throttles: dict[str, _Throttle] = {}
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+    def _row_to_source(self, row: Any) -> dict[str, Any]:
+        try:
+            definition = json.loads(row["definition_json"] or "{}")
+        except json.JSONDecodeError:
+            definition = {}
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "enabled": bool(row["enabled"]),
+            "definition": definition,
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def list_sources(self) -> list[dict[str, Any]]:
+        with self.db.session() as conn:
+            rows = conn.execute("SELECT * FROM custom_sources ORDER BY created_at DESC").fetchall()
+        return [self._row_to_source(r) for r in rows]
+
+    def list_source_summaries(self) -> list[dict[str, str]]:
+        """Enabled custom sources in the /api/sources response shape."""
+        with self.db.session() as conn:
+            rows = conn.execute(
+                "SELECT id, name FROM custom_sources WHERE enabled = 1 ORDER BY created_at DESC"
+            ).fetchall()
+        return [{"id": r["id"], "name": r["name"]} for r in rows]
+
+    def get_source(self, source_id: str) -> dict[str, Any] | None:
+        with self.db.session() as conn:
+            row = conn.execute("SELECT * FROM custom_sources WHERE id = ?", (source_id,)).fetchone()
+        return self._row_to_source(row) if row else None
+
+    def create_source(self, payload: CustomSourcePayload) -> dict[str, Any]:
+        source_id = f"custom_{uuid.uuid4().hex[:10]}"
+        now = utc_now_iso()
+        definition = payload.definition.model_dump()
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                INSERT INTO custom_sources (id, name, enabled, definition_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    source_id,
+                    payload.name.strip(),
+                    1 if payload.enabled else 0,
+                    json.dumps(definition, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_source(source_id) or {}
+
+    def update_source(self, source_id: str, payload: CustomSourceUpdatePayload) -> dict[str, Any] | None:
+        existing = self.get_source(source_id)
+        if not existing:
+            return None
+        name = payload.name.strip() if payload.name else existing["name"]
+        enabled = existing["enabled"] if payload.enabled is None else bool(payload.enabled)
+        definition = (
+            payload.definition.model_dump() if payload.definition is not None else existing["definition"]
+        )
+        with self.db.session() as conn:
+            conn.execute(
+                """
+                UPDATE custom_sources
+                SET name = ?, enabled = ?, definition_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name,
+                    1 if enabled else 0,
+                    json.dumps(definition, ensure_ascii=False),
+                    utc_now_iso(),
+                    source_id,
+                ),
+            )
+        return self.get_source(source_id)
+
+    def delete_source(self, source_id: str) -> bool:
+        with self.db.session() as conn:
+            cursor = conn.execute("DELETE FROM custom_sources WHERE id = ?", (source_id,))
+        return cursor.rowcount > 0
+
+    def ensure_definition(self, source_id: str) -> CustomSourceDefinition:
+        source = self.get_source(source_id)
+        if not source:
+            raise ValueError(f"未找到自定义采集源: {source_id}")
+        if not source["enabled"]:
+            raise ValueError(f"自定义采集源已禁用: {source_id}")
+        return CustomSourceDefinition.model_validate(source["definition"])
+
+    # ------------------------------------------------------------------
+    # Networking
+    # ------------------------------------------------------------------
+    def _parse_cookie(self, raw: str) -> dict[str, str]:
+        cookies: dict[str, str] = {}
+        for part in (raw or "").split(";"):
+            if "=" in part:
+                key, value = part.split("=", 1)
+                if key.strip():
+                    cookies[key.strip()] = value.strip()
+        return cookies
+
+    def _build_headers(self, definition: CustomSourceDefinition, referer: str = "") -> dict[str, str]:
+        net = definition.network
+        headers = dict(BROWSER_HEADERS)
+        headers["User-Agent"] = net.userAgent.strip() or DEFAULT_UA
+        headers.update({str(k): str(v) for k, v in (net.headers or {}).items()})
+        if referer:
+            headers["Referer"] = referer
+        return headers
+
+    async def _wait_turn(self, source_key: str, definition: CustomSourceDefinition, delay_ms: int | None = None) -> None:
+        behavior = definition.behavior
+        throttle = self._throttles.setdefault(source_key, _Throttle())
+        low = max(0, int(behavior.minDelayMs))
+        high = max(low, int(behavior.maxDelayMs))
+        gap = (random.randint(low, high) if high > low else low) / 1000.0
+        if delay_ms is not None:
+            gap = max(0, int(delay_ms)) / 1000.0
+        now = time.monotonic()
+        if throttle.last_at:
+            remaining = throttle.last_at + gap - now
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+        rpm = max(1, int(behavior.requestsPerMinute))
+        now = time.monotonic()
+        window = throttle.recent
+        while window and now - window[0] > 60.0:
+            window.popleft()
+        if len(window) >= rpm:
+            wait = 60.0 - (now - window[0]) + random.uniform(0.2, 1.0)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            now = time.monotonic()
+            while window and now - window[0] > 60.0:
+                window.popleft()
+        window.append(now)
+        throttle.last_at = now
+
+    async def _fetch_text(
+        self,
+        url: str,
+        *,
+        source_key: str,
+        definition: CustomSourceDefinition,
+        referer: str = "",
+        method: str = "GET",
+        body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        delay_ms: int | None = None,
+    ) -> str:
+        net = definition.network
+        headers = self._build_headers(definition, referer)
+        if extra_headers:
+            headers.update({str(k): str(v) for k, v in extra_headers.items()})
+        cookies = self._parse_cookie(net.cookie)
+        cf = (self.network.get_raw_settings().get("cfBypass") or {})
+        cf_cookies = cf.get("cookies") or {}
+        if isinstance(cf_cookies, dict):
+            for key, value in cf_cookies.items():
+                cookies.setdefault(str(key), str(value))
+
+        proxy_url = ""
+        if net.useProxy:
+            proxy_url = self.network.resolve_proxy_for_source(source_key)
+        solver_url = str(cf.get("solverUrl") or "").strip()
+        use_solver = bool(net.useFlareSolverr and solver_url)
+        timeout_sec = max(int(net.timeoutSec or 25), 5)
+        attempts = max(1, int(net.retries or 1)) + 1
+
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            await self._wait_turn(source_key, definition, delay_ms)
+            try:
+                client_kwargs: dict[str, Any] = {
+                    "timeout": timeout_sec,
+                    "follow_redirects": True,
+                    "headers": headers,
+                    "cookies": cookies,
+                }
+                if proxy_url:
+                    client_kwargs["proxy"] = proxy_url
+                request: dict[str, Any] = {"headers": headers}
+                content_type = str(headers.get("Content-Type") or "").lower()
+                if method.upper() == "POST":
+                    if "application/x-www-form-urlencoded" in content_type:
+                        request["data"] = body or {}
+                    else:
+                        request["json"] = body or {}
+                        headers.setdefault("Content-Type", "application/json")
+                async with httpx.AsyncClient(**client_kwargs) as client:
+                    resp = await client.request(method.upper(), url, **request)
+                    # 兼容 JavBus 等站点的年龄确认跳转（driver-verify）
+                    if "driver-verify" in str(resp.url):
+                        verify_url = str(resp.url)
+                        await client.get(verify_url, headers=headers)
+                        await client.post(
+                            verify_url,
+                            headers={
+                                **headers,
+                                "Content-Type": "application/x-www-form-urlencoded",
+                                "Referer": verify_url,
+                            },
+                            content="Submit=%E7%A2%BA%E8%AA%8D",
+                        )
+                        resp = await client.request(method.upper(), url, **request)
+                    text = resp.text
+                    if resp.status_code in (403, 503) and any(
+                        marker in text.lower() for marker in CF_MARKERS
+                    ):
+                        if use_solver:
+                            solved_html, solved_cookies, solved_ua = await self.network.solve_with_flaresolverr(
+                                url,
+                                solver_url=solver_url,
+                                proxy_url=proxy_url,
+                                timeout_ms=max(timeout_sec * 1000, 30000),
+                            )
+                            cookies.update(solved_cookies)
+                            if solved_ua:
+                                headers["User-Agent"] = solved_ua
+                            return solved_html
+                    if resp.status_code == 429:
+                        retry_after = resp.headers.get("Retry-After", "")
+                        try:
+                            wait = float(retry_after)
+                        except ValueError:
+                            wait = 0.0
+                        wait = max(wait, 2.0 * (attempt + 1) + random.uniform(0.5, 2.0))
+                        last_exc = RuntimeError(f"请求被限流 (HTTP 429): {url}")
+                        if attempt < attempts - 1:
+                            await asyncio.sleep(min(wait, 30.0))
+                            continue
+                        raise last_exc
+                    if resp.status_code in (500, 502, 503, 504):
+                        last_exc = RuntimeError(f"站点暂时不可用 (HTTP {resp.status_code}): {url}")
+                        if attempt < attempts - 1:
+                            await asyncio.sleep(min(2.0 * (attempt + 1) + random.random(), 10.0))
+                            continue
+                        raise last_exc
+                    resp.raise_for_status()
+                    return text
+            except Exception as exc:  # noqa: BLE001 - retried below
+                last_exc = exc
+                if attempt < attempts - 1:
+                    await asyncio.sleep(min(1.5 * (attempt + 1) + random.random(), 8.0))
+        raise RuntimeError(str(last_exc) if last_exc else f"抓取失败: {url}")
+
+    # ------------------------------------------------------------------
+    # URL building
+    # ------------------------------------------------------------------
+    def build_list_url(
+        self, definition: CustomSourceDefinition, page: int, keyword: str = "", url_override: str = ""
+    ) -> str:
+        cfg = definition.list
+        if url_override.strip():
+            template = url_override.strip()
+            return template.replace("{page}", str(page)).replace("{keyword}", keyword)
+        if keyword and getattr(cfg, "searchUrlTemplate", ""):
+            template = cfg.searchUrlTemplate
+            return (
+                template.replace("{page}", str(page))
+                .replace("{keyword}", keyword)
+                .replace("{baseUrl}", definition.baseUrl)
+            )
+        if page <= 1 and cfg.firstPageUrl.strip():
+            return cfg.firstPageUrl.strip()
+        template = cfg.urlTemplate.strip() or definition.baseUrl.strip()
+        if not template:
+            return ""
+        return (
+            template.replace("{page}", str(page))
+            .replace("{keyword}", keyword)
+            .replace("{baseUrl}", definition.baseUrl)
+        )
+
+    def build_detail_url(
+        self, definition: CustomSourceDefinition, external_id: str, detail_url: str = "", list_item: dict[str, Any] | None = None
+    ) -> str:
+        if detail_url.strip():
+            return detail_url.strip()
+        ext = external_id.strip()
+        if ext.startswith("http://") or ext.startswith("https://"):
+            return ext
+        template = definition.detail.urlTemplate.strip()
+        item = list_item or {}
+        if template:
+            return (
+                template.replace("{externalId}", ext)
+                .replace("{id}", ext)
+                .replace("{code}", str(item.get("code") or ""))
+                .replace("{baseUrl}", definition.baseUrl)
+            )
+        base = definition.baseUrl.strip()
+        if not base:
+            return ext
+        return urljoin(base.rstrip("/") + "/", ext.lstrip("/"))
+
+    # ------------------------------------------------------------------
+    # Parsing
+    # ------------------------------------------------------------------
+    def parse_list_page(
+        self, html: str, page_url: str, definition: CustomSourceDefinition
+    ) -> tuple[list[dict[str, Any]], bool]:
+        soup = BeautifulSoup(html, "lxml")
+        cfg = definition.list
+        items: list[dict[str, Any]] = []
+        try:
+            nodes = soup.select(cfg.itemSelector) if cfg.itemSelector.strip() else []
+        except Exception as exc:
+            raise ValueError(f"列表条目选择器语法有误: {exc}") from exc
+        for node in nodes:
+            raw: dict[str, Any] = {}
+            for key, rule in cfg.fields.items():
+                raw[key] = extract_value(node, rule, page_url)
+            item = normalize_movie_item(raw, list_url=page_url)
+            if not item.get("title") and not item.get("detailUrl"):
+                continue
+            items.append(item)
+
+        if cfg.nextUrlSelector.strip():
+            try:
+                has_more = soup.select_one(cfg.nextUrlSelector) is not None
+            except Exception:
+                has_more = bool(nodes)
+        elif cfg.hasMoreSelector.strip():
+            try:
+                has_more = soup.select_one(cfg.hasMoreSelector) is not None
+            except Exception:
+                has_more = bool(nodes)
+        else:
+            has_more = bool(nodes)
+        return items, has_more
+
+    def parse_detail_html(
+        self, html: str, detail_url: str, definition: CustomSourceDefinition
+    ) -> dict[str, Any]:
+        soup = BeautifulSoup(html, "lxml")
+        raw: dict[str, Any] = {}
+        for key, rule in definition.detail.fields.items():
+            raw[key] = extract_value(soup, rule, detail_url)
+        raw["detailUrl"] = raw.get("detailUrl") or detail_url
+        raw["detailHtml"] = html
+        return normalize_movie_item(raw, detail_url=detail_url)
+
+    def _resolve_vars(
+        self,
+        cfg: MagnetConfig,
+        *,
+        detail_html: str,
+        detail_item: dict[str, Any],
+        list_item: dict[str, Any],
+        detail_url: str,
+    ) -> dict[str, str]:
+        mapping: dict[str, str] = {
+            "detailUrl": detail_url,
+            "baseUrl": detail_url,
+            "externalId": str(detail_item.get("externalId") or ""),
+            "code": str(detail_item.get("code") or list_item.get("code") or ""),
+            "title": str(detail_item.get("title") or list_item.get("title") or ""),
+        }
+        for var in cfg.vars:
+            value: Any = ""
+            if var.source == "detail-html":
+                value = _apply_regex(detail_html, var.regex, var.group) if var.regex else ""
+            elif var.source == "detail-field":
+                value = detail_item.get(var.field, "")
+                if var.regex:
+                    value = _apply_regex(_to_text(value), var.regex, var.group)
+            elif var.source == "list-field":
+                value = list_item.get(var.field, "")
+                if var.regex:
+                    value = _apply_regex(_to_text(value), var.regex, var.group)
+            elif var.source == "fixed":
+                value = var.value
+            elif var.source == "random":
+                low, high = int(var.min), int(var.max)
+                if high < low:
+                    low, high = high, low
+                value = random.randint(low, high)
+            elif var.source == "now":
+                value = datetime.now().strftime(str(var.value or "%Y-%m-%d"))
+            mapping[var.name] = _to_text(value)
+            mapping[var.name] = str(mapping[var.name])
+        return mapping
+
+    def _substitute(self, value: Any, mapping: dict[str, str]) -> Any:
+        if isinstance(value, str):
+            result = value
+            for key, replacement in mapping.items():
+                result = result.replace("{" + key + "}", replacement)
+            return result
+        if isinstance(value, dict):
+            return {k: self._substitute(v, mapping) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._substitute(v, mapping) for v in value]
+        return value
+
+    def parse_magnet_html(
+        self, html: str, cfg: MagnetConfig, page_url: str
+    ) -> list[dict[str, Any]]:
+        soup = BeautifulSoup(html, "lxml")
+        if not cfg.itemSelector.strip():
+            # 未配置条目容器时，直接收集页面内所有磁力链接
+            magnets: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for link in soup.select(cfg.magnetSelector):
+                uri = str(link.get("href") or "").strip()
+                if not uri.startswith("magnet:") or uri in seen:
+                    continue
+                seen.add(uri)
+                magnets.append(
+                    {
+                        "uri": uri,
+                        "name": link.get_text(" ", strip=True),
+                        "sizeText": "",
+                        "sizeBytes": 0,
+                    }
+                )
+            return magnets
+        try:
+            rows = soup.select(cfg.itemSelector)
+        except Exception as exc:
+            raise ValueError(f"磁力条目选择器语法有误: {exc}") from exc
+        magnets = []
+        seen = set()
+        for row in rows:
+            try:
+                link = row.select_one(cfg.magnetSelector)
+            except Exception:
+                link = None
+            if not link:
+                continue
+            uri = str(link.get("href") or "").strip()
+            if not uri.startswith("magnet:") or uri in seen:
+                continue
+            if cfg.nameSelector.strip():
+                name = extract_value(row, FieldRule(selector=cfg.nameSelector), page_url)
+            else:
+                name = link.get_text(" ", strip=True)
+            size_text = ""
+            if cfg.sizeSelector.strip():
+                size_text = extract_value(row, FieldRule(selector=cfg.sizeSelector), page_url)
+            seen.add(uri)
+            magnets.append(
+                {
+                    "uri": uri,
+                    "name": _to_text(name).strip(),
+                    "sizeText": _to_text(size_text).strip(),
+                    "sizeBytes": parse_size_bytes(_to_text(size_text)),
+                }
+            )
+        return magnets
+
+    def parse_magnet_json(self, data: Any, cfg: MagnetConfig) -> list[dict[str, Any]]:
+        items = get_json_path(data, cfg.itemsPath) if cfg.itemsPath else data
+        if items is None:
+            return []
+        if isinstance(items, dict):
+            items = [items]
+        if not isinstance(items, list):
+            return []
+        magnets: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for entry in items:
+            if isinstance(entry, str):
+                uri, name, size_text, size_bytes = entry, "", "", 0
+            elif isinstance(entry, dict):
+                uri = _to_text(get_json_path(entry, cfg.magnetPath))
+                name = _to_text(get_json_path(entry, cfg.namePath))
+                size_text = _to_text(get_json_path(entry, cfg.sizePath))
+                try:
+                    size_bytes = int(get_json_path(entry, cfg.sizeBytesPath) or 0)
+                except (TypeError, ValueError):
+                    size_bytes = 0
+                if not size_bytes:
+                    size_bytes = parse_size_bytes(size_text)
+            else:
+                continue
+            if not uri.startswith("magnet:") or uri in seen:
+                continue
+            seen.add(uri)
+            magnets.append({"uri": uri, "name": name, "sizeText": size_text, "sizeBytes": size_bytes})
+        return magnets
+
+    async def _collect_magnets(
+        self,
+        definition: CustomSourceDefinition,
+        *,
+        source_key: str,
+        detail_html: str,
+        detail_item: dict[str, Any],
+        list_item: dict[str, Any],
+        detail_url: str,
+    ) -> list[dict[str, Any]]:
+        cfg = definition.detail.magnets
+        if cfg.mode == "html" and not cfg.request.urlTemplate.strip():
+            return self.parse_magnet_html(detail_html, cfg, detail_url)
+
+        mapping = self._resolve_vars(
+            cfg,
+            detail_html=detail_html,
+            detail_item=detail_item,
+            list_item=list_item,
+            detail_url=detail_url,
+        )
+        url = self._substitute(cfg.request.urlTemplate, mapping)
+        if not url:
+            return []
+        url = urljoin(detail_url, str(url))
+        headers = {k: str(self._substitute(v, mapping)) for k, v in (cfg.request.headers or {}).items()}
+        body = self._substitute(cfg.request.body, mapping) if cfg.request.body else None
+        html_or_text = await self._fetch_text(
+            str(url),
+            source_key=source_key,
+            definition=definition,
+            referer=detail_url,
+            method=cfg.request.method,
+            body=body if isinstance(body, dict) else None,
+            extra_headers=headers,
+        )
+        if cfg.mode == "json":
+            try:
+                data = json.loads(html_or_text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"磁力接口返回的不是有效 JSON: {exc}") from exc
+            return self.parse_magnet_json(data, cfg)
+        return self.parse_magnet_html(html_or_text, cfg, detail_url)
+
+    # ------------------------------------------------------------------
+    # Execution (plugin protocol compatible)
+    # ------------------------------------------------------------------
+    async def execute_list(
+        self,
+        source_id: str,
+        definition: CustomSourceDefinition,
+        *,
+        page: int,
+        keyword: str = "",
+        url_override: str = "",
+    ) -> dict[str, Any]:
+        page = max(1, int(page))
+        target_url = self.build_list_url(definition, page, keyword, url_override)
+        if not target_url:
+            raise ValueError("列表 URL 模板为空，请先配置列表地址")
+        html = await self._fetch_text(target_url, source_key=source_id, definition=definition)
+        items, has_more = self.parse_list_page(html, target_url, definition)
+        return {"sourceId": source_id, "page": page, "hasMore": has_more, "items": items}
+
+    async def execute_detail(
+        self,
+        source_id: str,
+        definition: CustomSourceDefinition,
+        *,
+        external_id: str,
+        detail_url: str = "",
+        list_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        item_ctx = list_item or {}
+        target_url = self.build_detail_url(definition, external_id, detail_url, item_ctx)
+        if not target_url:
+            raise ValueError("详情页 URL 为空，无法抓取详情")
+        html = await self._fetch_text(
+            target_url,
+            source_key=source_id,
+            definition=definition,
+            referer=target_url,
+        )
+        detail = self.parse_detail_html(html, target_url, definition)
+        # 列表页已有的字段作为兜底，详情页抓到的非空字段优先
+        merged = {**item_ctx, **{k: v for k, v in detail.items() if v not in ("", [], None)}}
+        merged["detailUrl"] = target_url
+        merged["detailHtml"] = html
+        merged["externalId"] = (
+            _to_text(merged.get("externalId"))
+            or external_id
+            or (urlparse(target_url).path.rstrip("/").split("/")[-1])
+        )
+        merged["magnets"] = await self._collect_magnets(
+            definition,
+            source_key=source_id,
+            detail_html=html,
+            detail_item=merged,
+            list_item=item_ctx,
+            detail_url=target_url,
+        )
+        return {"sourceId": source_id, "page": 1, "hasMore": False, "items": [merged]}
+
+    async def execute(self, source_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Entry point used by MovieService when ``sourceId`` starts with ``custom_``."""
+        definition = self.ensure_definition(source_id)
+        action = str(payload.get("action") or "list")
+        if action == "detail":
+            return await self.execute_detail(
+                source_id,
+                definition,
+                external_id=str(payload.get("externalId") or ""),
+                detail_url=str(payload.get("detailUrl") or ""),
+                list_item=payload.get("listItem") or {},
+            )
+        return await self.execute_list(
+            source_id,
+            definition,
+            page=int(payload.get("page") or 1),
+            keyword=str(payload.get("keyword") or "").strip(),
+            url_override=str(payload.get("url") or ""),
+        )
+
+    # ------------------------------------------------------------------
+    # Wizard helpers
+    # ------------------------------------------------------------------
+    async def fetch_html(self, url: str, definition: CustomSourceDefinition | None = None) -> dict[str, Any]:
+        if not url.strip():
+            return {"ok": False, "message": "请输入要抓取的 URL", "html": ""}
+        defn = definition or CustomSourceDefinition()
+        try:
+            html = await self._fetch_text(url.strip(), source_key="__wizard__", definition=defn)
+            return {"ok": True, "message": f"抓取成功，共 {len(html)} 字符", "html": html}
+        except Exception as exc:  # noqa: BLE001 - surfaced to wizard
+            return {"ok": False, "message": f"抓取失败: {exc}", "html": ""}
+
+    async def test_list(
+        self,
+        definition: CustomSourceDefinition,
+        *,
+        page: int = 1,
+        url: str = "",
+    ) -> dict[str, Any]:
+        try:
+            target_url = self.build_list_url(definition, page, "", url)
+            if not target_url:
+                return {"ok": False, "message": "列表 URL 为空", "items": [], "itemCount": 0}
+            html = await self._fetch_text(target_url, source_key="__wizard__", definition=definition)
+            items, has_more = self.parse_list_page(html, target_url, definition)
+            missing = []
+            if items:
+                for key in LIST_REQUIRED_FIELDS:
+                    if not _to_text(items[0].get(key)):
+                        missing.append(key)
+            return {
+                "ok": bool(items),
+                "message": (
+                    f"命中 {len(items)} 条数据"
+                    if items
+                    else "未命中任何数据，请检查条目选择器与字段规则"
+                ),
+                "itemCount": len(items),
+                "hasMore": has_more,
+                "items": items[:5],
+                "missingFields": missing,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "message": f"测试失败: {exc}", "items": [], "itemCount": 0}
+
+    async def test_detail(
+        self,
+        definition: CustomSourceDefinition,
+        *,
+        detail_url: str = "",
+        list_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        try:
+            if not detail_url.strip():
+                return {"ok": False, "message": "请填写详情页 URL 或先测试列表规则", "fields": {}}
+            html = await self._fetch_text(
+                detail_url.strip(), source_key="__wizard__", definition=definition
+            )
+            detail = self.parse_detail_html(html, detail_url.strip(), definition)
+            magnets = await self._collect_magnets(
+                definition,
+                source_key="__wizard__",
+                detail_html=html,
+                detail_item=detail,
+                list_item=list_item or {},
+                detail_url=detail_url.strip(),
+            )
+            detail["magnets"] = magnets
+            expected = ("code", "title", "actors", "tags", "releaseDate", "studio", "coverUrl")
+            missing = [key for key in expected if not detail.get(key)]
+            return {
+                "ok": bool(detail.get("title") or detail.get("code")),
+                "message": f"详情规则命中，提取到 {len(magnets)} 条磁力",
+                "fields": detail,
+                "magnets": magnets,
+                "missingFields": missing,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "message": f"测试失败: {exc}", "fields": {}, "magnets": []}

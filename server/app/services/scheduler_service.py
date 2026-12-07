@@ -98,7 +98,8 @@ class ScrapeScheduler:
             )
             msg = (
                 f"定时采集完成({source_id}, {pages}页): 新增 {res.get('savedCount', 0)} 部，"
-                f"跳过已入库 {res.get('skippedCount', 0)} 部"
+                f"跳过已入库 {res.get('skippedCount', 0)} 部，"
+                f"无磁力跳过 {res.get('noMagnetSkipped', 0)} 部"
             )
             self.network.record_auto_scrape_result(msg)
             logger.info(msg)

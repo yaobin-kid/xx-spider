@@ -55,6 +55,7 @@ export function MovieDetailModal({
                   {statusLabel(detail.downloadStatus)}
                 </span>
                 {detail.isViewed && <span className="badge badge-viewed">已查看</span>}
+                {detail.isNew && <span className="badge badge-new">NEW</span>}
               </div>
             )}
           </div>

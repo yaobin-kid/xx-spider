@@ -46,6 +46,7 @@ export interface MovieSummary {
   tags: string[];
   downloadStatus: string;
   magnetCount: number;
+  isNew?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -139,4 +140,103 @@ export interface NetworkTestResult {
   message: string;
   statusCode?: number;
   version?: string;
+}
+
+export interface FieldRule {
+  selector: string;
+  attr: string;
+  multiple?: boolean;
+  regex?: string;
+  group?: number;
+  url?: boolean | null;
+  default?: string;
+}
+
+export interface MagnetVar {
+  name: string;
+  source: "detail-html" | "detail-field" | "list-field" | "fixed" | "random" | "now";
+  regex?: string;
+  group?: number;
+  field?: string;
+  value?: string | number;
+  min?: number;
+  max?: number;
+}
+
+export interface MagnetConfig {
+  mode: "html" | "ajax-html" | "json";
+  request: {
+    urlTemplate: string;
+    method: "GET" | "POST";
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+  };
+  vars: MagnetVar[];
+  itemSelector: string;
+  magnetSelector: string;
+  nameSelector: string;
+  sizeSelector: string;
+  dateSelector: string;
+  itemsPath: string;
+  magnetPath: string;
+  namePath: string;
+  sizePath: string;
+  sizeBytesPath: string;
+}
+
+export interface CustomDefinition {
+  baseUrl: string;
+  list: {
+    urlTemplate: string;
+    firstPageUrl: string;
+    searchUrlTemplate: string;
+    itemSelector: string;
+    fields: Record<string, FieldRule>;
+    hasMoreSelector: string;
+    nextUrlSelector: string;
+    maxPages: number;
+  };
+  detail: {
+    enabled: boolean;
+    urlTemplate: string;
+    fields: Record<string, FieldRule>;
+    magnets: MagnetConfig;
+  };
+  network: {
+    useProxy: boolean;
+    useFlareSolverr: boolean;
+    cookie: string;
+    userAgent: string;
+    headers: Record<string, string>;
+    retries: number;
+    timeoutSec: number;
+  };
+  behavior: {
+    minDelayMs: number;
+    maxDelayMs: number;
+    pageDelayMs: number;
+    requestsPerMinute: number;
+    maxPagesPerRun: number;
+  };
+}
+
+export interface CustomSource {
+  id: string;
+  name: string;
+  enabled: boolean;
+  definition: CustomDefinition;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomTestResult {
+  ok: boolean;
+  message: string;
+  itemCount?: number;
+  hasMore?: boolean;
+  items?: Array<Record<string, unknown>>;
+  fields?: Record<string, unknown>;
+  magnets?: Array<Record<string, unknown>>;
+  missingFields?: string[];
+  html?: string;
 }

@@ -195,6 +195,7 @@ struct MagnetPickerSheet: View {
 struct MovieCardView: View {
     let movie: MovieSummary
     let isPushing: Bool
+    let onOpen: () -> Void
     let onQuickDownload: () -> Void
     let onPickMagnet: () -> Void
 
@@ -212,6 +213,15 @@ struct MovieCardView: View {
 
                 VStack {
                     HStack {
+                        if movie.isNew == true {
+                            Text("NEW")
+                                .font(.system(size: 10, weight: .heavy))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.pink.opacity(0.92))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
+                        }
                         if movie.isViewed {
                             Text("已看")
                                 .font(.system(size: 10, weight: .semibold))
@@ -259,42 +269,48 @@ struct MovieCardView: View {
                 .padding(8)
             }
             .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture { onOpen() }
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(movie.code.isEmpty ? movie.externalId : movie.code)
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.18))
-                        .foregroundStyle(.blue)
-                        .cornerRadius(5)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text(movie.code.isEmpty ? movie.externalId : movie.code)
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.18))
+                            .foregroundStyle(.blue)
+                            .cornerRadius(5)
+                            .lineLimit(1)
 
-                    Spacer(minLength: 0)
+                        Spacer(minLength: 0)
 
-                    if !movie.hasMagnet {
-                        Text("无磁力")
+                        if !movie.hasMagnet {
+                            Text("无磁力")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Text(movie.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .frame(height: 36, alignment: .topLeading)
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
+                        Text(movie.actors.isEmpty ? "未知演员" : movie.actors.joined(separator: " / "))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
-
-                Text(movie.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .frame(height: 36, alignment: .topLeading)
-
-                HStack(spacing: 4) {
-                    Image(systemName: "person.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(movie.actors.isEmpty ? "未知演员" : movie.actors.joined(separator: " / "))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                .contentShape(Rectangle())
+                .onTapGesture { onOpen() }
 
                 HStack(spacing: 6) {
                     Button(action: onQuickDownload) {
@@ -358,6 +374,7 @@ struct MovieFeedView: View {
     @State private var pushingMovieId: Int?
     @State private var pickerMovie: MovieSummary?
     @State private var toastMessage: String?
+    @State private var detailPath: [Int] = []
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -365,7 +382,7 @@ struct MovieFeedView: View {
     ]
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $detailPath) {
             ZStack(alignment: .top) {
                 Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
 
@@ -414,21 +431,17 @@ struct MovieFeedView: View {
                         } else {
                             LazyVGrid(columns: columns, spacing: 12) {
                                 ForEach(movies) { movie in
-                                    NavigationLink(destination: MovieDetailView(movieId: movie.id, onUpdated: {
-                                        Task { await reload(reset: true) }
-                                    })) {
-                                        MovieCardView(
-                                            movie: movie,
-                                            isPushing: pushingMovieId == movie.id,
-                                            onQuickDownload: {
-                                                Task { await quickDownload(movieId: movie.id) }
-                                            },
-                                            onPickMagnet: {
-                                                pickerMovie = movie
-                                            }
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
+                                    MovieCardView(
+                                        movie: movie,
+                                        isPushing: pushingMovieId == movie.id,
+                                        onOpen: { detailPath.append(movie.id) },
+                                        onQuickDownload: {
+                                            Task { await quickDownload(movieId: movie.id) }
+                                        },
+                                        onPickMagnet: {
+                                            pickerMovie = movie
+                                        }
+                                    )
                                 }
                             }
                             .padding(.horizontal, 12)
@@ -450,7 +463,7 @@ struct MovieFeedView: View {
                             }
                         }
                     }
-                    .refreshable { await reload(reset: true) }
+                    .refreshable { await reload(reset: true, forceRefresh: true) }
                 }
 
                 if let toastMessage {
@@ -496,10 +509,15 @@ struct MovieFeedView: View {
                     }
                 }
             }
+            .navigationDestination(for: Int.self) { movieId in
+                MovieDetailView(movieId: movieId, onUpdated: {
+                    Task { await reload(reset: true, forceRefresh: true) }
+                })
+            }
             .sheet(item: $pickerMovie) { movie in
                 MagnetPickerSheet(movie: movie) { task in
                     showToast("\(statusDisplayName(task.status)): \(task.message)")
-                    Task { await reload(reset: true) }
+                    Task { await reload(reset: true, forceRefresh: true) }
                 }
                 .environmentObject(api)
             }
@@ -529,18 +547,19 @@ struct MovieFeedView: View {
         }
     }
 
-    private func reload(reset: Bool) async {
+    private func reload(reset: Bool, forceRefresh: Bool = false) async {
         loading = true
         if reset { currentPage = 1 }
         do {
             if sources.isEmpty {
-                sources = try await api.fetchSources()
+                sources = try await api.fetchSources(forceRefresh: forceRefresh)
             }
             let res = try await api.fetchMovies(
                 sourceId: selectedSource,
                 keyword: keyword,
                 viewed: viewedFilter,
-                page: currentPage
+                page: currentPage,
+                forceRefresh: forceRefresh
             )
             if reset {
                 movies = res.items
@@ -557,7 +576,7 @@ struct MovieFeedView: View {
     private func loadMore() async {
         guard !loading else { return }
         currentPage += 1
-        await reload(reset: false)
+        await reload(reset: false, forceRefresh: true)
     }
 
     private func quickDownload(movieId: Int) async {
@@ -566,7 +585,7 @@ struct MovieFeedView: View {
             let task = try await api.pushDownload(movieId: movieId)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             showToast("\(statusDisplayName(task.status)): \(task.message)")
-            await reload(reset: true)
+            await reload(reset: true, forceRefresh: true)
         } catch {
             showToast(error.localizedDescription)
         }
@@ -579,9 +598,11 @@ struct MovieFeedView: View {
         do {
             let res = try await api.runScrape(sourceId: targetSource)
             let failed = res.detailFailedCount ?? 0
+            let noMagnet = res.noMagnetSkipped ?? 0
             let extra = failed > 0 ? "，\(failed) 部详情抓取失败" : ""
-            showToast("采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部\(extra)")
-            await reload(reset: true)
+            let magnetNote = noMagnet > 0 ? "，\(noMagnet) 部无磁力未入库" : ""
+            showToast("采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部\(magnetNote)\(extra)")
+            await reload(reset: true, forceRefresh: true)
         } catch {
             showToast(error.localizedDescription)
         }

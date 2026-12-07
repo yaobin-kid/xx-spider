@@ -10,6 +10,7 @@ from .config import Settings, load_settings
 from .db import Database
 from .models import UserInfo
 from .services.auth_service import AuthError, AuthService
+from .services.custom_scraper_service import CustomScraperService
 from .services.download_service import DownloadService
 from .services.movie_service import MovieService
 from .services.network_service import NetworkService
@@ -28,6 +29,7 @@ class AppContainer:
     storage: StorageService
     network: NetworkService
     plugins: PluginManager
+    custom_scraper: CustomScraperService
     movies: MovieService
     downloads: DownloadService
     scheduler: ScrapeScheduler
@@ -40,7 +42,8 @@ def create_container(settings: Settings | None = None) -> AppContainer:
     storage = StorageService(cfg)
     network = NetworkService(db)
     plugins = PluginManager(db, cfg)
-    movies = MovieService(db, storage, network, plugins)
+    custom_scraper = CustomScraperService(db, network)
+    movies = MovieService(db, storage, network, plugins, custom_scraper)
     downloads = DownloadService(db, plugins, network)
     scheduler = ScrapeScheduler(network, movies)
     return AppContainer(
@@ -50,6 +53,7 @@ def create_container(settings: Settings | None = None) -> AppContainer:
         storage=storage,
         network=network,
         plugins=plugins,
+        custom_scraper=custom_scraper,
         movies=movies,
         downloads=downloads,
         scheduler=scheduler,

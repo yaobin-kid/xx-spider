@@ -104,6 +104,15 @@ CREATE TABLE IF NOT EXISTS download_tasks (
 
 CREATE INDEX IF NOT EXISTS idx_download_tasks_movie ON download_tasks (movie_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_download_tasks_hash ON download_tasks (info_hash);
+
+CREATE TABLE IF NOT EXISTS custom_sources (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    definition_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 MOVIE_MIGRATIONS = (

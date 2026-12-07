@@ -64,6 +64,7 @@ class MovieSummaryOut(BaseModel):
     tags: list[str]
     downloadStatus: str
     magnetCount: int = 0
+    isNew: bool = False
     createdAt: str
     updatedAt: str
 
@@ -193,3 +194,146 @@ class IngestMovieRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     magnets: list[IngestMagnetItem] = Field(default_factory=list)
     pushDownload: bool = False
+
+
+# ---------------------------------------------------------------------------
+# 自定义采集源（可视化分步配置的通用采集器）
+# ---------------------------------------------------------------------------
+
+
+class FieldRule(BaseModel):
+    """One CSS extraction rule: selector + attribute + optional regex cleanup."""
+
+    selector: str = ""
+    # text / href / src / title / data-src / 任意属性名
+    attr: str = "text"
+    multiple: bool = False
+    regex: str = ""
+    group: int = 1
+    # None 表示自动：href/src 视为相对 URL 自动拼接，text 不拼接
+    url: bool | None = None
+    default: str = ""
+
+
+class ListConfig(BaseModel):
+    urlTemplate: str = ""
+    firstPageUrl: str = ""
+    searchUrlTemplate: str = ""
+    itemSelector: str = ""
+    fields: dict[str, FieldRule] = Field(default_factory=dict)
+    hasMoreSelector: str = ""
+    nextUrlSelector: str = ""
+    maxPages: int = 1
+
+
+class MagnetVar(BaseModel):
+    """Template variable for magnet request URL/body; supports API parameter harvesting."""
+
+    name: str
+    # detail-html / detail-field / list-field / fixed / random / now
+    source: Literal["detail-html", "detail-field", "list-field", "fixed", "random", "now"] = "fixed"
+    regex: str = ""
+    group: int = 1
+    field: str = ""
+    value: Any = ""
+    min: int = 1
+    max: int = 1000
+
+
+class MagnetRequest(BaseModel):
+    urlTemplate: str = ""
+    method: Literal["GET", "POST"] = "GET"
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: dict[str, Any] = Field(default_factory=dict)
+
+
+class MagnetConfig(BaseModel):
+    mode: Literal["html", "ajax-html", "json"] = "html"
+    request: MagnetRequest = Field(default_factory=MagnetRequest)
+    vars: list[MagnetVar] = Field(default_factory=list)
+    itemSelector: str = ""
+    magnetSelector: str = "a[href^='magnet:']"
+    nameSelector: str = ""
+    sizeSelector: str = ""
+    dateSelector: str = ""
+    itemsPath: str = ""
+    magnetPath: str = "magnet"
+    namePath: str = "name"
+    sizePath: str = "size"
+    sizeBytesPath: str = "sizeBytes"
+
+
+class DetailConfig(BaseModel):
+    enabled: bool = True
+    urlTemplate: str = ""
+    fields: dict[str, FieldRule] = Field(default_factory=dict)
+    magnets: MagnetConfig = Field(default_factory=MagnetConfig)
+
+
+class CustomNetworkConfig(BaseModel):
+    useProxy: bool = True
+    useFlareSolverr: bool = True
+    cookie: str = ""
+    userAgent: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    retries: int = 2
+    timeoutSec: int = 25
+
+
+class BehaviorConfig(BaseModel):
+    """Human-like pacing to avoid triggering anti-bot rate limits."""
+
+    minDelayMs: int = 800
+    maxDelayMs: int = 2200
+    pageDelayMs: int = 2500
+    requestsPerMinute: int = 20
+    maxPagesPerRun: int = 5
+
+
+class CustomSourceDefinition(BaseModel):
+    baseUrl: str = ""
+    list: ListConfig = Field(default_factory=ListConfig)
+    detail: DetailConfig = Field(default_factory=DetailConfig)
+    network: CustomNetworkConfig = Field(default_factory=CustomNetworkConfig)
+    behavior: BehaviorConfig = Field(default_factory=BehaviorConfig)
+
+
+class CustomSourcePayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    enabled: bool = True
+    definition: CustomSourceDefinition = Field(default_factory=CustomSourceDefinition)
+
+
+class CustomSourceUpdatePayload(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    enabled: bool | None = None
+    definition: CustomSourceDefinition | None = None
+
+
+class CustomFetchHtmlRequest(BaseModel):
+    url: str = ""
+    definition: CustomSourceDefinition | None = None
+
+
+class CustomTestListRequest(BaseModel):
+    definition: CustomSourceDefinition
+    page: int = 1
+    url: str = ""
+
+
+class CustomTestDetailRequest(BaseModel):
+    definition: CustomSourceDefinition
+    detailUrl: str = ""
+    listItem: dict[str, Any] = Field(default_factory=dict)
+
+
+class CustomTestResult(BaseModel):
+    ok: bool
+    message: str = ""
+    itemCount: int = 0
+    hasMore: bool = False
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    fields: dict[str, Any] = Field(default_factory=dict)
+    magnets: list[dict[str, Any]] = Field(default_factory=list)
+    missingFields: list[str] = Field(default_factory=list)
+    html: str = ""

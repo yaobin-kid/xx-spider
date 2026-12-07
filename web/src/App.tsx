@@ -136,8 +136,10 @@ export function App() {
       const res = await runScrape({ sourceId: targetSource, keyword, pages: 1, skipExisting: true });
       await refreshMovies();
       const failed = res.detailFailedCount ?? 0;
+      const noMagnet = res.noMagnetSkipped ?? 0;
       showToast(
         `采集完成：新增 ${res.savedCount} 部，跳过已入库 ${res.skippedCount ?? 0} 部` +
+          (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "") +
           (failed > 0 ? `，${failed} 部详情抓取失败（可稍后重试）` : "")
       );
     } catch (err) {
@@ -299,6 +301,7 @@ export function App() {
                       <span className={`badge badge-overlay status-${m.downloadStatus}`}>
                         {labelForStatus(m.downloadStatus)}
                       </span>
+                      {m.isNew && <span className="badge badge-new-overlay">NEW</span>}
                       {m.isViewed && <span className="badge badge-viewed-overlay">已看</span>}
                       {m.ratingScore > 0 && (
                         <span className="badge badge-score-overlay">★ {m.ratingScore.toFixed(2)}</span>
@@ -306,7 +309,10 @@ export function App() {
                     </div>
                     <div className="card-body">
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                        <span className="code-pill">{m.code || m.externalId}</span>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <span className="code-pill">{m.code || m.externalId}</span>
+                          {m.isNew && <span className="badge badge-new">NEW</span>}
+                        </span>
                         <span style={{ fontSize: 11, color: m.hasMagnet ? "#34d399" : "var(--muted)" }}>
                           {m.hasMagnet ? `含磁力(${m.magnetCount})` : "无磁力"}
                         </span>

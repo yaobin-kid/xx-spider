@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import CryptoKit
 
 enum APIError: LocalizedError {
     case invalidUrl
@@ -13,6 +14,50 @@ enum APIError: LocalizedError {
         case .unauthorized: return "登录已过期，请重新登录"
         case .serverError(let msg): return msg
         }
+    }
+}
+
+/// Lightweight on-disk response cache so the mobile client does not refetch
+/// list/detail data on every launch. Pull-to-refresh passes `forceRefresh`.
+final class ResponseCache {
+    static let shared = ResponseCache()
+    private let directory: URL
+
+    private init() {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        directory = base.appendingPathComponent("AVSpiderResponses", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    private func fileURL(for key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
+        return directory.appendingPathComponent("\(digest).json")
+    }
+
+    func load(key: String, maxAge: TimeInterval) -> Data? {
+        let url = fileURL(for: key)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let modified = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(modified) <= maxAge else {
+            return nil
+        }
+        return try? Data(contentsOf: url)
+    }
+
+    /// Return stale data for offline fallback when the network request fails.
+    func loadAny(key: String) -> Data? {
+        try? Data(contentsOf: fileURL(for: key))
+    }
+
+    func save(key: String, data: Data) {
+        try? data.write(to: fileURL(for: key), options: .atomic)
+    }
+
+    func clearAll() {
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 }
 
@@ -68,6 +113,7 @@ final class APIClient: ObservableObject {
         }
 
         let loginResp = try JSONDecoder().decode(LoginResponse.self, from: data)
+        ResponseCache.shared.clearAll()
         store.serverUrl = base
         store.token = loginResp.token
         store.username = loginResp.user.username
@@ -78,12 +124,18 @@ final class APIClient: ObservableObject {
         if let req = try? makeRequest(path: "/api/auth/logout", method: "POST") {
             _ = try? await session.data(for: req)
         }
+        ResponseCache.shared.clearAll()
         store.clearSession()
         isAuthenticated = false
     }
 
-    func fetchSources() async throws -> [SourceItem] {
-        let res: SourcesResponse = try await requestJSON(path: "/api/sources")
+    func fetchSources(forceRefresh: Bool = false) async throws -> [SourceItem] {
+        let res: SourcesResponse = try await requestJSON(
+            path: "/api/sources",
+            cacheKey: "/api/sources",
+            ttl: 600,
+            forceRefresh: forceRefresh
+        )
         return res.items
     }
 
@@ -92,7 +144,8 @@ final class APIClient: ObservableObject {
         keyword: String?,
         viewed: String = "all",
         page: Int = 1,
-        size: Int = 40
+        size: Int = 40,
+        forceRefresh: Bool = false
     ) async throws -> MovieListResponse {
         var components = URLComponents()
         var queryItems = [
@@ -110,11 +163,41 @@ final class APIClient: ObservableObject {
         }
         components.queryItems = queryItems
         let queryStr = components.percentEncodedQuery ?? ""
-        return try await requestJSON(path: "/api/movies?\(queryStr)")
+        let path = "/api/movies?\(queryStr)"
+        return try await requestJSON(
+            path: path,
+            cacheKey: path,
+            ttl: 300,
+            forceRefresh: forceRefresh
+        )
     }
 
-    func fetchMovieDetail(id: Int, markViewed: Bool = true) async throws -> MovieDetail {
-        try await requestJSON(path: "/api/movies/\(id)?markViewed=\(markViewed ? "true" : "false")")
+    func fetchMovieDetail(
+        id: Int,
+        markViewed: Bool = true,
+        forceRefresh: Bool = false
+    ) async throws -> MovieDetail {
+        let path = "/api/movies/\(id)?markViewed=false"
+        let detail: MovieDetail = try await requestJSON(
+            path: path,
+            cacheKey: "movie-detail-\(id)",
+            ttl: 180,
+            forceRefresh: forceRefresh
+        )
+        if markViewed {
+            // 详情接口已改为可缓存读取，浏览状态通过独立接口异步标记
+            Task { try? await self.markMovieViewed(id: id) }
+        }
+        return detail
+    }
+
+    private func markMovieViewed(id: Int) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["viewed": true])
+        let _: MovieSummary = try await requestJSON(
+            path: "/api/movies/\(id)/viewed",
+            method: "POST",
+            body: body
+        )
     }
 
     func fetchCoverImage(movieId: Int) async throws -> UIImage? {
@@ -195,12 +278,37 @@ final class APIClient: ObservableObject {
     private func requestJSON<T: Decodable>(
         path: String,
         method: String = "GET",
-        body: Data? = nil
+        body: Data? = nil,
+        cacheKey: String? = nil,
+        ttl: TimeInterval = 300,
+        forceRefresh: Bool = false
     ) async throws -> T {
+        if let cacheKey, !forceRefresh,
+           let cached = ResponseCache.shared.load(key: cacheKey, maxAge: ttl),
+           let decoded = try? JSONDecoder().decode(T.self, from: cached) {
+            return decoded
+        }
         let req = try makeRequest(path: path, method: method, body: body)
-        let (data, resp) = try await session.data(for: req)
-        try validateHTTP(resp, data: data)
-        return try JSONDecoder().decode(T.self, from: data)
+        do {
+            let (data, resp) = try await session.data(for: req)
+            try validateHTTP(resp, data: data)
+            if let cacheKey {
+                ResponseCache.shared.save(key: cacheKey, data: data)
+            }
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            // 认证失效必须让用户重新登录，不能用旧缓存掩盖
+            if case APIError.unauthorized = error {
+                throw error
+            }
+            // 网络失败时回退到本地缓存（即使已过期），保证弱网/离线仍能展示
+            if let cacheKey,
+               let stale = ResponseCache.shared.loadAny(key: cacheKey),
+               let decoded = try? JSONDecoder().decode(T.self, from: stale) {
+                return decoded
+            }
+            throw error
+        }
     }
 
     private func parseErrorMessage(_ data: Data) -> String? {

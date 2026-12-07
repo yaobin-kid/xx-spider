@@ -1,0 +1,115 @@
+"""Custom (user-defined) scraper source CRUD and wizard test endpoints."""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from ..deps import AppContainer, get_container, get_current_user
+from ..models import (
+    CustomFetchHtmlRequest,
+    CustomSourcePayload,
+    CustomSourceUpdatePayload,
+    CustomTestDetailRequest,
+    CustomTestListRequest,
+    UserInfo,
+)
+
+router = APIRouter(prefix="/api", tags=["custom-sources"])
+
+
+def _validate_http_url(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="仅支持 http/https 地址",
+        )
+
+
+@router.get("/custom-sources")
+def list_custom_sources(
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return {"items": container.custom_scraper.list_sources()}
+
+
+@router.post("/custom-sources", status_code=status.HTTP_201_CREATED)
+def create_custom_source(
+    payload: CustomSourcePayload,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return container.custom_scraper.create_source(payload)
+
+
+@router.put("/custom-sources/{source_id}")
+def update_custom_source(
+    source_id: str,
+    payload: CustomSourceUpdatePayload,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    updated = container.custom_scraper.update_source(source_id, payload)
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="采集源不存在")
+    return updated
+
+
+@router.delete("/custom-sources/{source_id}")
+def delete_custom_source(
+    source_id: str,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, bool]:
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    deleted = container.custom_scraper.delete_source(source_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="采集源不存在")
+    return {"ok": True}
+
+
+@router.post("/custom-sources/fetch-html")
+async def fetch_html(
+    payload: CustomFetchHtmlRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    _validate_http_url(payload.url.strip())
+    return await container.custom_scraper.fetch_html(payload.url.strip(), payload.definition)
+
+
+@router.post("/custom-sources/test-list")
+async def test_list(
+    payload: CustomTestListRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    if payload.url.strip():
+        _validate_http_url(payload.url.strip())
+    return await container.custom_scraper.test_list(
+        payload.definition,
+        page=payload.page,
+        url=payload.url,
+    )
+
+
+@router.post("/custom-sources/test-detail")
+async def test_detail(
+    payload: CustomTestDetailRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    if payload.detailUrl.strip():
+        _validate_http_url(payload.detailUrl.strip())
+    return await container.custom_scraper.test_detail(
+        payload.definition,
+        detail_url=payload.detailUrl,
+        list_item=payload.listItem,
+    )

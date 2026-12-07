@@ -56,6 +56,7 @@ struct MovieSummary: Codable, Identifiable {
     let tags: [String]
     let downloadStatus: String
     let magnetCount: Int
+    let isNew: Bool?
 }
 
 struct MovieListResponse: Codable {
@@ -87,6 +88,7 @@ struct MovieDetail: Codable {
     let downloadStatus: String
     let magnetCount: Int
     let magnets: [MagnetItem]
+    let isNew: Bool?
 }
 
 struct DownloadTask: Codable, Identifiable {
@@ -108,6 +110,7 @@ struct DownloadHistoryResponse: Codable {
 struct ScrapeRunResponse: Codable {
     let savedCount: Int
     let skippedCount: Int?
+    let noMagnetSkipped: Int?
     let detailFailedCount: Int?
 }
 
