@@ -74,6 +74,18 @@ def mark_movie_viewed(
     return movie
 
 
+@router.delete("/movies/{movie_id}")
+async def delete_movie(
+    movie_id: int,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, bool]:
+    deleted = await container.movies.delete_movie(movie_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="影片不存在")
+    return {"ok": True}
+
+
 @router.get("/movies/{movie_id}/cover")
 async def get_movie_cover(
     movie_id: int,

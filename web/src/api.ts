@@ -128,6 +128,10 @@ export function getMovieDetail(id: number): Promise<MovieDetail> {
   return request<MovieDetail>(`/api/movies/${id}`);
 }
 
+export function deleteMovie(id: number): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/movies/${id}`, { method: "DELETE" });
+}
+
 export function markMovieViewed(id: number, viewed: boolean): Promise<MovieSummary> {
   return request<MovieSummary>(`/api/movies/${id}/viewed`, {
     method: "POST",

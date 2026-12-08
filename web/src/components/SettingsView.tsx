@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   changePassword,
+  createCustomSource,
   deleteCustomSource,
   getNetworkSettings,
   getSavedToken,
@@ -95,6 +96,7 @@ export function SettingsView({ onToast }: Props) {
     logs: string[];
   } | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadAll = async () => {
     const [n, p, cs] = await Promise.all([
@@ -281,6 +283,55 @@ export function SettingsView({ onToast }: Props) {
     }
   };
 
+  const handleExportSources = (sources: CustomSource[]) => {
+    if (sources.length === 0) {
+      onToast("没有可导出的采集源");
+      return;
+    }
+    const payload = sources.map((s) => ({
+      name: s.name,
+      enabled: s.enabled,
+      definition: s.definition,
+    }));
+    const data = sources.length === 1 ? payload[0] : payload;
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download =
+      sources.length === 1
+        ? `${sources[0].name || "custom-source"}.json`
+        : "avspider-custom-sources.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast(`已导出 ${sources.length} 个采集源`);
+  };
+
+  const handleImportSources = async (file: File) => {
+    try {
+      const parsed = JSON.parse(await file.text());
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      let imported = 0;
+      for (const item of items) {
+        const definition = item?.definition ?? item;
+        if (!definition?.list?.itemSelector) continue;
+        await createCustomSource({
+          name: String(item?.name || `导入采集源 ${imported + 1}`),
+          enabled: item?.enabled !== false,
+          definition,
+        });
+        imported += 1;
+      }
+      if (imported > 0) {
+        const res = await listCustomSources();
+        setCustomSources(res.items);
+      }
+      onToast(imported > 0 ? `已导入 ${imported} 个采集源` : "文件中没有可导入的采集源");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "导入失败，请检查 JSON 格式");
+    }
+  };
+
   const renderPluginCard = (p: PluginItem) => {
     const pKey = `${p.kind}:${p.id}`;
     const cfg = pluginConfigs[pKey] || {};
@@ -425,6 +476,30 @@ export function SettingsView({ onToast }: Props) {
               >
                 + 新建采集源
               </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => importInputRef.current?.click()}
+              >
+                导入采集源
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                disabled={customSources.length === 0}
+                onClick={() => handleExportSources(customSources)}
+              >
+                导出全部
+              </button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) handleImportSources(file);
+                  e.target.value = "";
+                }}
+              />
             </div>
 
             {customSources.length === 0 ? (
@@ -454,6 +529,12 @@ export function SettingsView({ onToast }: Props) {
                     </button>
                     <button className="btn btn-secondary btn-sm" onClick={() => setEditingSource(source)}>
                       编辑
+                    </button>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => handleExportSources([source])}
+                    >
+                      导出
                     </button>
                     <button
                       className={`btn btn-sm ${source.enabled ? "btn-secondary" : "btn-primary"}`}

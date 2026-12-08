@@ -213,13 +213,17 @@ private struct DetailGalleryPage: View {
 
 struct MovieDetailView: View {
     @EnvironmentObject var api: APIClient
+    @Environment(\.dismiss) private var dismiss
     let movieId: Int
     var onUpdated: (() -> Void)? = nil
 
     @State private var detail: MovieDetail?
     @State private var coverImage: UIImage?
+    @State private var sourceName = ""
     @State private var viewerImage: UIImage?
     @State private var showCoverViewer = false
+    @State private var showDeleteConfirm = false
+    @State private var deleting = false
     @State private var galleryPage = 0
     @State private var galleryLoaded: [Int: UIImage] = [:]
     @State private var pushingMagnetId: Int?
@@ -297,6 +301,24 @@ struct MovieDetailView: View {
         }
         .navigationTitle(detail?.code.isEmpty == false ? detail!.code : "影片详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .disabled(deleting || detail == nil)
+            }
+        }
+        .alert("删除这部影片？", isPresented: $showDeleteConfirm) {
+            Button("删除", role: .destructive) {
+                Task { await deleteCurrentMovie() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本地封面、剧照、详情和下载记录会一并删除，下载器中的任务不受影响。")
+        }
         .task { await loadDetail() }
         .fullScreenCover(isPresented: $showCoverViewer) {
             if let viewerImage {
@@ -452,6 +474,7 @@ struct MovieDetailView: View {
             infoCell(label: "日期", value: detail.releaseDate.isEmpty ? "-" : detail.releaseDate)
             infoCell(label: "时长", value: detail.duration.isEmpty ? "-" : detail.duration)
             infoCell(label: "片商", value: detail.studio.isEmpty ? "-" : detail.studio)
+            infoCell(label: "数据来源", value: sourceName.isEmpty ? detail.sourceId : sourceName)
         }
     }
 
@@ -653,13 +676,30 @@ struct MovieDetailView: View {
         do {
             async let detailTask = api.fetchMovieDetail(id: movieId, markViewed: true)
             async let coverTask = api.fetchCoverImage(movieId: movieId)
+            async let sourcesTask = api.fetchSources()
             let fetchedDetail = try await detailTask
             detail = fetchedDetail
             coverImage = try? await coverTask
+            let sources = (try? await sourcesTask) ?? []
+            sourceName = sources.first(where: { $0.id == fetchedDetail.sourceId })?.name
+                ?? fetchedDetail.sourceId
             galleryPage = 0
             galleryLoaded = [:]
             viewerImage = nil
             onUpdated?()
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func deleteCurrentMovie() async {
+        deleting = true
+        defer { deleting = false }
+        do {
+            try await api.deleteMovie(id: movieId)
+            ResponseCache.shared.clearAll()
+            onUpdated?()
+            dismiss()
         } catch {
             showToast(error.localizedDescription)
         }

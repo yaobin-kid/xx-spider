@@ -197,6 +197,9 @@ def test_custom_source_crud(test_client: TestClient) -> None:
     assert listed.status_code == 200
     assert len(listed.json()["items"]) == 1
 
+    sources = test_client.get("/api/sources", headers=headers).json()["items"]
+    assert any(s["id"] == source["id"] for s in sources)
+
     updated = test_client.put(
         f"/api/custom-sources/{source['id']}",
         json={"name": "改名后的采集源", "enabled": False},
@@ -205,6 +208,9 @@ def test_custom_source_crud(test_client: TestClient) -> None:
     assert updated.status_code == 200
     assert updated.json()["name"] == "改名后的采集源"
     assert updated.json()["enabled"] is False
+    # 禁用后的采集源不应再出现在客户端采集源列表中
+    sources = test_client.get("/api/sources", headers=headers).json()["items"]
+    assert all(s["id"] != source["id"] for s in sources)
 
     deleted = test_client.delete(f"/api/custom-sources/{source['id']}", headers=headers)
     assert deleted.status_code == 200
@@ -320,6 +326,13 @@ def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestCli
     assert first_image.status_code == 200
     assert first_image.content.startswith(b"\xff\xd8")
     assert first_image.headers["content-type"].startswith("image/jpeg")
+
+    deleted = test_client.delete(f"/api/movies/{movie['id']}", headers=headers)
+    assert deleted.status_code == 200
+    assert test_client.get(f"/api/movies/{movie['id']}", headers=headers).status_code == 404
+    assert test_client.get(f"/api/movies/{movie['id']}/images/0", headers=headers).status_code == 404
+    listing = test_client.get("/api/movies", headers=headers).json()
+    assert listing["total"] == 0
 
 
 def test_list_cover_used_when_detail_cover_missing(test_client: TestClient) -> None:

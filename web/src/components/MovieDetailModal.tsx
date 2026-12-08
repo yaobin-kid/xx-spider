@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { getMovieDetail } from "../api";
+import { deleteMovie, getMovieDetail } from "../api";
 import type { MovieDetail } from "../types";
 import { AuthCoverImage } from "./AuthCoverImage";
 
 interface Props {
   movieId: number;
   onClose: () => void;
+  onDeleted?: () => void;
   onViewedChanged?: () => void;
   onPushDownload: (movieId: number, magnetId?: number) => Promise<void>;
   statusLabel: (status: string) => string;
@@ -14,12 +15,14 @@ interface Props {
 export function MovieDetailModal({
   movieId,
   onClose,
+  onDeleted,
   onViewedChanged,
   onPushDownload,
   statusLabel,
 }: Props) {
   const [detail, setDetail] = useState<MovieDetail | null>(null);
   const [error, setError] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   const loadDetail = async () => {
     try {
@@ -38,6 +41,21 @@ export function MovieDetailModal({
   const handlePush = async (magnetId?: number) => {
     await onPushDownload(movieId, magnetId);
     await loadDetail();
+  };
+
+  const handleDelete = async () => {
+    if (!window.confirm("确定删除这部影片吗？本地封面、剧照、详情和下载记录会一并删除，下载器中的任务不受影响。")) {
+      return;
+    }
+    setDeleting(true);
+    try {
+      await deleteMovie(movieId);
+      onDeleted?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "删除失败");
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -59,9 +77,20 @@ export function MovieDetailModal({
               </div>
             )}
           </div>
-          <button className="btn btn-secondary btn-sm" onClick={onClose}>
-            关闭
-          </button>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {detail && (
+              <button
+                className="btn btn-danger btn-sm"
+                disabled={deleting}
+                onClick={handleDelete}
+              >
+                {deleting ? "删除中..." : "删除影片"}
+              </button>
+            )}
+            <button className="btn btn-secondary btn-sm" onClick={onClose}>
+              关闭
+            </button>
+          </div>
         </div>
 
         {error && <div className="error-banner">{error}</div>}

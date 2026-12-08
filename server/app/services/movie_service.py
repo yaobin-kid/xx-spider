@@ -864,16 +864,47 @@ class MovieService:
         return await self.save_scraped_item(req.sourceId, item)
 
     def list_sources(self) -> list[dict[str, str]]:
-        """Return enabled scraper sources, custom sources, and existing DB sources."""
+        """Return enabled scraper/custom sources plus other historical DB sources.
+
+        Disabled plugins and disabled custom sources are intentionally hidden so
+        clients never offer a source that cannot be scraped.
+        """
         seen: dict[str, str] = {}
-        for p in self.plugins.list_plugins("scraper"):
+        scraper_plugins = self.plugins.list_plugins("scraper")
+        for p in scraper_plugins:
             if p.get("enabled"):
                 seen[p["id"]] = str(p["manifest"].get("name") or p["id"])
-        for item in self.custom.list_source_summaries():
-            seen[item["id"]] = item["name"]
+        custom_rows = self.custom.list_sources()
+        for item in custom_rows:
+            if item.get("enabled"):
+                seen[item["id"]] = str(item["name"])
+        known_ids = {p["id"] for p in scraper_plugins} | {item["id"] for item in custom_rows}
         with self.db.session() as conn:
             rows = conn.execute("SELECT DISTINCT source_id FROM movies ORDER BY source_id").fetchall()
             for r in rows:
                 sid = r["source_id"]
+                if sid in known_ids:
+                    continue
                 seen.setdefault(sid, sid)
         return [{"id": k, "name": v} for k, v in seen.items()]
+
+    async def delete_movie(self, movie_id: int) -> bool:
+        """Delete one movie and its local cover/detail/gallery files."""
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT cover_local_path, detail_local_path FROM movies WHERE id = ?",
+                (movie_id,),
+            ).fetchone()
+            if not row:
+                return False
+            image_rows = conn.execute(
+                "SELECT local_path FROM movie_images WHERE movie_id = ?", (movie_id,)
+            ).fetchall()
+            conn.execute("DELETE FROM movies WHERE id = ?", (movie_id,))
+        for rel_path in [
+            row["cover_local_path"],
+            row["detail_local_path"],
+            *[r["local_path"] for r in image_rows],
+        ]:
+            self.storage.delete_file(rel_path)
+        return True

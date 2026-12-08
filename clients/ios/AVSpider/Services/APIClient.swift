@@ -55,6 +55,10 @@ final class ResponseCache {
         try? data.write(to: fileURL(for: key), options: .atomic)
     }
 
+    func remove(key: String) {
+        try? FileManager.default.removeItem(at: fileURL(for: key))
+    }
+
     func clearAll() {
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -85,6 +89,10 @@ final class CoverImageCache {
 
     func storeGallery(_ image: UIImage, movieId: Int, index: Int) {
         galleryCache.setObject(image, forKey: "\(movieId)-\(index)" as NSString)
+    }
+
+    func remove(movieId: Int) {
+        cache.removeObject(forKey: NSNumber(value: movieId))
     }
 }
 
@@ -199,6 +207,14 @@ final class APIClient: ObservableObject {
             Task { try? await self.markMovieViewed(id: id) }
         }
         return detail
+    }
+
+    func deleteMovie(id: Int) async throws {
+        var req = try makeRequest(path: "/api/movies/\(id)", method: "DELETE")
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp, data: data)
+        CoverImageCache.shared.remove(movieId: id)
+        ResponseCache.shared.remove(key: "movie-detail-\(id)")
     }
 
     private func markMovieViewed(id: Int) async throws {

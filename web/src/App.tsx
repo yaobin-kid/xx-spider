@@ -434,6 +434,11 @@ export function App() {
         <MovieDetailModal
           movieId={selectedMovieId}
           onClose={() => setSelectedMovieId(null)}
+          onDeleted={() => {
+            setSelectedMovieId(null);
+            refreshMovies();
+            showToast("影片已删除");
+          }}
           onViewedChanged={refreshMovies}
           onPushDownload={handlePushDownload}
           statusLabel={labelForStatus}

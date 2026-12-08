@@ -66,6 +66,15 @@ class StorageService:
         resolved = self.resolve_relative(relative_path)
         return bool(resolved and resolved.is_file())
 
+    def delete_file(self, relative_path: str) -> None:
+        resolved = self.resolve_relative(relative_path)
+        if not resolved or not resolved.is_file():
+            return
+        try:
+            resolved.unlink()
+        except OSError:
+            pass
+
     def save_cover_bytes(
         self,
         *,
