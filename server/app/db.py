@@ -87,6 +87,19 @@ CREATE TABLE IF NOT EXISTS magnets (
 CREATE INDEX IF NOT EXISTS idx_magnets_info_hash ON magnets (info_hash);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_magnets_movie_hash ON magnets (movie_id, info_hash);
 
+CREATE TABLE IF NOT EXISTS movie_images (
+    movie_id INTEGER NOT NULL,
+    idx INTEGER NOT NULL,
+    local_path TEXT NOT NULL DEFAULT '',
+    image_url TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL DEFAULT 'image/jpeg',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (movie_id, idx),
+    FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_movie_images_movie ON movie_images (movie_id, idx);
+
 CREATE TABLE IF NOT EXISTS download_tasks (
     id TEXT PRIMARY KEY,
     movie_id INTEGER NOT NULL,

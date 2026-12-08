@@ -10,6 +10,7 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urljoin
 
 from ..db import Database, utc_now_iso
 from ..models import (
@@ -212,6 +213,11 @@ class MovieService:
                 "SELECT * FROM magnets WHERE movie_id = ? ORDER BY size_bytes DESC, id ASC",
                 (movie_id,),
             ).fetchall()
+            image_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM movie_images WHERE movie_id = ?",
+                (movie_id,),
+            ).fetchone()
+            image_count = int(image_row["cnt"]) if image_row else 0
 
         best_id = pick_best_magnet_id(magnet_rows)
         magnets = [
@@ -234,6 +240,7 @@ class MovieService:
             **summary.model_dump(),
             detailLocalPath=row["detail_local_path"],
             coverLocalPath=row["cover_local_path"],
+            imageCount=image_count,
             magnets=magnets,
         )
 
@@ -285,6 +292,9 @@ class MovieService:
         detail_html = str(item.get("detailHtml") or "")
         cover_url = str(item.get("coverUrl") or "").strip()
         cover_referer = str(item.get("coverReferer") or detail_url or "").strip()
+        gallery_urls = self._normalize_gallery_urls(
+            item.get("galleryUrls"), base_url=detail_url or cover_referer
+        )
         tags = [str(t).strip() for t in (item.get("tags") or []) if str(t).strip()]
         now = utc_now_iso()
 
@@ -379,6 +389,14 @@ class MovieService:
                 )
                 movie_id = int(cursor.lastrowid)
 
+            existing_image_urls = [
+                str(r["image_url"])
+                for r in conn.execute(
+                    "SELECT image_url FROM movie_images WHERE movie_id = ? ORDER BY idx",
+                    (movie_id,),
+                ).fetchall()
+            ]
+
             for mag in item.get("magnets") or []:
                 uri = str(mag.get("uri") or "").strip()
                 if not uri:
@@ -420,8 +438,110 @@ class MovieService:
                 )
             except Exception as exc:
                 logger.warning("封面落盘失败 movie_id=%s: %s", movie_id, exc)
+                # 详情封面下载失败时回退到列表页封面，避免详情页无图
+                if (
+                    existing
+                    and existing["cover_local_path"]
+                    and existing["cover_url"]
+                    and existing["cover_url"] != cover_url
+                ):
+                    with self.db.session() as conn:
+                        conn.execute(
+                            "UPDATE movies SET cover_url = ?, cover_referer = ? WHERE id = ?",
+                            (existing["cover_url"], existing["cover_referer"], movie_id),
+                        )
+
+        if gallery_urls and gallery_urls != existing_image_urls:
+            await self._save_gallery_images(
+                movie_id=movie_id,
+                source_id=source_id,
+                external_id=external_id,
+                gallery_urls=gallery_urls,
+                referer=detail_url or cover_referer,
+            )
 
         return movie_id
+
+    @staticmethod
+    def _normalize_gallery_urls(raw: Any, *, base_url: str = "") -> list[str]:
+        """Normalize, absolutize and dedupe detail gallery image URLs."""
+        result: list[str] = []
+        for value in raw or []:
+            url = str(value or "").strip()
+            if not url:
+                continue
+            if url.startswith("//"):
+                url = f"https:{url}"
+            elif base_url:
+                url = urljoin(base_url, url)
+            if not url.startswith(("http://", "https://")):
+                continue
+            if url not in result:
+                result.append(url)
+        return result[:24]
+
+    async def _save_gallery_images(
+        self,
+        *,
+        movie_id: int,
+        source_id: str,
+        external_id: str,
+        gallery_urls: list[str],
+        referer: str,
+    ) -> None:
+        rows: list[tuple[Any, ...]] = []
+        for url in gallery_urls:
+            try:
+                raw_bytes, ctype = await self.network.fetch_bytes(
+                    url, source_id=source_id, referer=referer or url
+                )
+                if not raw_bytes:
+                    continue
+                rel_path = self.storage.save_gallery_bytes(
+                    source_id=source_id,
+                    external_id=external_id,
+                    index=len(rows),
+                    data=raw_bytes,
+                    content_type=ctype,
+                    image_url=url,
+                )
+                rows.append(
+                    (
+                        movie_id,
+                        len(rows),
+                        rel_path,
+                        url,
+                        ctype or "image/jpeg",
+                        utc_now_iso(),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("详情图落盘失败 movie_id=%s url=%s: %s", movie_id, url, exc)
+        if not rows:
+            return
+        with self.db.session() as conn:
+            conn.execute("DELETE FROM movie_images WHERE movie_id = ?", (movie_id,))
+            conn.executemany(
+                """
+                INSERT INTO movie_images
+                    (movie_id, idx, local_path, image_url, content_type, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+
+    async def get_movie_image(self, movie_id: int, index: int) -> tuple[bytes, str] | None:
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT local_path, content_type FROM movie_images WHERE movie_id = ? AND idx = ?",
+                (movie_id, index),
+            ).fetchone()
+        if not row:
+            return None
+        cached = self.storage.read_cover(row["local_path"])
+        if not cached:
+            return None
+        return cached[0], str(row["content_type"] or cached[1] or "image/jpeg")
 
     async def _download_and_save_cover(
         self,
@@ -627,7 +747,15 @@ class MovieService:
                             )
                             detail_items = detail_res.get("items") or []
                             if detail_items:
-                                item = {**item, **detail_items[0]}
+                                # 详情字段为空时不覆盖列表页已有值（尤其是封面）
+                                merged = dict(item)
+                                for key, value in detail_items[0].items():
+                                    if isinstance(value, str) and not value.strip():
+                                        continue
+                                    if isinstance(value, (list, dict)) and not value:
+                                        continue
+                                    merged[key] = value
+                                item = merged
                                 detail_ok += 1
                         except Exception as detail_exc:
                             detail_failures += 1

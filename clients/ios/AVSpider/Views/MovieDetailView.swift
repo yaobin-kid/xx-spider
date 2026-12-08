@@ -172,6 +172,45 @@ struct ZoomableCoverView: View {
     }
 }
 
+/// 详情页轮播中的单张剧照，按需加载并写入共享缓存。
+private struct DetailGalleryPage: View {
+    @EnvironmentObject var api: APIClient
+    let movieId: Int
+    let index: Int
+    let onLoaded: (UIImage) -> Void
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color(white: 0.08)
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                }
+            }
+        }
+        .task(id: index) {
+            if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
+                image = cached
+                onLoaded(cached)
+                return
+            }
+            if let fetched = try? await api.fetchMovieImage(movieId: movieId, index: index) {
+                image = fetched
+                onLoaded(fetched)
+            }
+        }
+    }
+}
+
 struct MovieDetailView: View {
     @EnvironmentObject var api: APIClient
     let movieId: Int
@@ -179,7 +218,10 @@ struct MovieDetailView: View {
 
     @State private var detail: MovieDetail?
     @State private var coverImage: UIImage?
+    @State private var viewerImage: UIImage?
     @State private var showCoverViewer = false
+    @State private var galleryPage = 0
+    @State private var galleryLoaded: [Int: UIImage] = [:]
     @State private var pushingMagnetId: Int?
     @State private var pushingBest = false
     @State private var feedbackMessage: String?
@@ -257,8 +299,8 @@ struct MovieDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetail() }
         .fullScreenCover(isPresented: $showCoverViewer) {
-            if let coverImage {
-                ZoomableCoverView(image: coverImage)
+            if let viewerImage {
+                ZoomableCoverView(image: viewerImage)
             } else {
                 Color.black.ignoresSafeArea()
                     .onTapGesture { showCoverViewer = false }
@@ -267,12 +309,13 @@ struct MovieDetailView: View {
     }
 
     private func heroHeader(detail: MovieDetail) -> some View {
-        ZStack(alignment: .bottom) {
+        let imageCount = detail.imageCount ?? 0
+        return ZStack(alignment: .bottom) {
             Color(white: 0.1)
-                .frame(height: 280)
+                .frame(height: 300)
                 .overlay {
-                    if let coverImage {
-                        Image(uiImage: coverImage)
+                    if let backdrop = coverImage ?? galleryLoaded[galleryPage] {
+                        Image(uiImage: backdrop)
                             .resizable()
                             .scaledToFill()
                     }
@@ -286,35 +329,55 @@ struct MovieDetailView: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 280)
+            .frame(height: 300)
 
-            Group {
-                if let coverImage {
-                    Image(uiImage: coverImage)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    ZStack {
-                        Color(white: 0.14)
-                        Image(systemName: "film").font(.largeTitle).foregroundStyle(.secondary)
+            if imageCount > 0 {
+                TabView(selection: $galleryPage) {
+                    ForEach(0..<imageCount, id: \.self) { idx in
+                        DetailGalleryPage(movieId: movieId, index: idx) { img in
+                            galleryLoaded[idx] = img
+                        }
+                        .tag(idx)
+                        .onTapGesture {
+                            if let img = galleryLoaded[idx] {
+                                viewerImage = img
+                                showCoverViewer = true
+                            }
+                        }
                     }
                 }
-            }
-            .frame(width: 156, height: 230)
-            .cornerRadius(14)
-            .shadow(color: .black.opacity(0.6), radius: 16, y: 8)
-            .padding(.bottom, 12)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard coverImage != nil else { return }
-                showCoverViewer = true
+                .tabViewStyle(.page(indexDisplayMode: .always))
+                .frame(height: 300)
+            } else {
+                Group {
+                    if let coverImage {
+                        Image(uiImage: coverImage)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        ZStack {
+                            Color(white: 0.14)
+                            Image(systemName: "film").font(.largeTitle).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(width: 156, height: 230)
+                .cornerRadius(14)
+                .shadow(color: .black.opacity(0.6), radius: 16, y: 8)
+                .padding(.bottom, 12)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard let coverImage else { return }
+                    viewerImage = coverImage
+                    showCoverViewer = true
+                }
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 280)
+        .frame(height: 300)
         .clipped()
         .overlay(alignment: .bottomTrailing) {
-            if coverImage != nil {
+            if imageCount > 0 || coverImage != nil {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.85))
@@ -590,8 +653,12 @@ struct MovieDetailView: View {
         do {
             async let detailTask = api.fetchMovieDetail(id: movieId, markViewed: true)
             async let coverTask = api.fetchCoverImage(movieId: movieId)
-            detail = try await detailTask
+            let fetchedDetail = try await detailTask
+            detail = fetchedDetail
             coverImage = try? await coverTask
+            galleryPage = 0
+            galleryLoaded = [:]
+            viewerImage = nil
             onUpdated?()
         } catch {
             showToast(error.localizedDescription)

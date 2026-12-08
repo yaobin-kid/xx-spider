@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,10 @@ DETAIL_WITH_MAGNET = """
   <div class="actors"><a class="star">演员甲</a><a class="star">演员乙</a></div>
   <div class="tags"><a class="tag">标签一</a><a class="tag">标签二</a></div>
   <div class="bigImage"><img src="/covers/aaa_big.jpg"></div>
+  <div id="sample-waterfall">
+    <a class="sample-box" href="/pics/sample1.jpg"></a>
+    <a class="sample-box" href="/pics/sample2.jpg"></a>
+  </div>
   <script>var gid = 12561856971; var uc = 1;</script>
 </body></html>
 """
@@ -119,6 +124,11 @@ DEFINITION = {
             "actors": {"selector": "div.actors a.star", "attr": "text", "multiple": True},
             "tags": {"selector": "div.tags a.tag", "attr": "text", "multiple": True},
             "coverUrl": {"selector": "div.bigImage img", "attr": "src"},
+            "galleryUrls": {
+                "selector": "#sample-waterfall a.sample-box",
+                "attr": "href",
+                "multiple": True,
+            },
         },
         "magnets": {
             "mode": "ajax-html",
@@ -161,6 +171,13 @@ def _install_fake_fetch(client: TestClient) -> None:
         return text
 
     service._fetch_text = fake_fetch  # type: ignore[method-assign]
+
+    movies = client.app.state.container.movies
+
+    async def fake_fetch_bytes(url: str, **kwargs: Any) -> tuple[bytes, str]:
+        return b"\xff\xd8\xff\xe0fake-jpeg", "image/jpeg"
+
+    movies.network.fetch_bytes = fake_fetch_bytes  # type: ignore[method-assign]
 
 
 def test_custom_source_crud(test_client: TestClient) -> None:
@@ -296,6 +313,38 @@ def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestCli
     assert movie["magnetCount"] == 2
     assert movie["actors"] == ["演员甲", "演员乙"]
     assert movie["isNew"] is True
+
+    detail = test_client.get(f"/api/movies/{movie['id']}", headers=headers).json()
+    assert detail["imageCount"] == 2
+    first_image = test_client.get(f"/api/movies/{movie['id']}/images/0", headers=headers)
+    assert first_image.status_code == 200
+    assert first_image.content.startswith(b"\xff\xd8")
+    assert first_image.headers["content-type"].startswith("image/jpeg")
+
+
+def test_list_cover_used_when_detail_cover_missing(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    definition = copy.deepcopy(DEFINITION)
+    definition["detail"]["fields"]["coverUrl"] = {"selector": ".not-found", "attr": "src"}
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "封面回退测试", "enabled": True, "definition": definition},
+        headers=headers,
+    )
+    source_id = created.json()["id"]
+    run = test_client.post(
+        "/api/scrape/run",
+        json={"sourceId": source_id, "action": "list", "page": 1, "pages": 1, "fetchDetails": True},
+        headers=headers,
+    )
+    assert run.status_code == 200
+
+    movies = test_client.get(f"/api/movies?sourceId={source_id}", headers=headers).json()
+    assert movies["total"] == 1
+    assert movies["items"][0]["coverUrl"] == "http://mock.local/covers/aaa.jpg"
 
 
 def test_magnet_json_api_paths(test_client: TestClient) -> None:

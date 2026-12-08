@@ -97,6 +97,24 @@ async def get_movie_cover(
     )
 
 
+@router.get("/movies/{movie_id}/images/{index}")
+async def get_movie_image(
+    movie_id: int,
+    index: int,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> Response:
+    result = await container.movies.get_movie_image(movie_id, index)
+    if not result:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到该详情图")
+    raw_bytes, ctype = result
+    return Response(
+        content=raw_bytes,
+        media_type=ctype,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
 @router.get("/movies/{movie_id}/detail-page")
 async def get_movie_detail_page(
     movie_id: int,

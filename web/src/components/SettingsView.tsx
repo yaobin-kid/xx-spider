@@ -429,7 +429,7 @@ export function SettingsView({ onToast }: Props) {
 
             {customSources.length === 0 ? (
               <p style={{ color: "var(--muted)", fontSize: 13 }}>
-                暂无自定义采集源。点击“新建采集源”，按 5 个步骤依次填写即可。
+                暂无自定义采集源。点击“新建采集源”，按 4 个步骤依次填写即可。
               </p>
             ) : (
               customSources.map((source) => (

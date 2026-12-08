@@ -74,6 +74,7 @@ const DETAIL_FIELD_LABELS: Array<{ key: string; label: string; multiple?: boolea
   { key: "actors", label: "演员", multiple: true },
   { key: "tags", label: "标签", multiple: true },
   { key: "coverUrl", label: "封面图" },
+  { key: "galleryUrls", label: "详情剧照（多张）", multiple: true },
 ];
 
 const EMPTY_RULE: FieldRule = { selector: "", attr: "text", multiple: false, regex: "", group: 1 };
@@ -152,20 +153,17 @@ export function ScraperGuide() {
           </p>
         </li>
         <li>
-          <strong>配置详情页规则</strong>
+          <strong>配置详情页与磁力规则（第 3 步）</strong>
           <p>
-            点“抓取详情 HTML”查看详情结构，填写番号、发行日期、时长、片商、演员、标签、封面；
-            演员/标签这类多个值的字段勾选“多条”。填好后点“测试详情规则”确认。
+            点“抓取详情 HTML”查看详情结构，填写番号、发行日期、时长、片商、演员、标签、封面、剧照；
+            演员/标签/剧照这类多个值的字段勾选“多条”。填好后点“测试详情规则”确认。
           </p>
-        </li>
-        <li>
-          <strong>配置磁力规则</strong>
           <p>
             磁力在详情页里就直接选“详情页 HTML”；如果磁力由接口返回：
             选择“AJAX HTML 片段”或“JSON 数据”，填写接口地址模板（如{" "}
             <code>https://site.com/ajax.php?gid={"{"}gid{"}"}&amp;uc=1</code>
             ），并在“接口参数变量”里用 JSON 定义 <code>gid</code> 怎么来
-            （从详情 HTML 正则提取、引用列表字段、固定值或随机数）。第 4 步可点“抓取详情页并扫描参数”
+            （从详情 HTML 正则提取、引用列表字段、固定值或随机数）。可点“抓取详情页并扫描参数”
             自动列出页面里可用的参数，再点“按接口地址生成变量”一键生成。点“测试磁力规则”确认能拿到{" "}
             <code>magnet:</code> 链接。
           </p>
@@ -639,16 +637,14 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const stepPills = [
     "1. 基本信息",
     "2. 列表字段",
-    "3. 详情页字段",
-    "4. 磁力链接",
-    "5. 网络与频率",
+    "3. 详情字段与磁力",
+    "4. 网络与频率",
   ];
 
   const stepDescriptions = [
     "填写站点地址和列表页地址，抓取列表 HTML，确认条目选择器能选中每一部影片。",
     "在每一条影片内部提取详情链接、标题、封面等字段，然后点“测试列表规则”。",
-    "在详情页提取番号、日期、时长、片商、演员、标签和封面，然后点“测试详情规则”。",
-    "告诉程序磁力链接在哪里：详情页内直接解析，或请求接口（HTML/JSON）。",
+    "在详情页提取番号、日期、时长、片商、演员、标签、封面和剧照（可多张），再配置磁力链接来源，并分别测试。",
     "设置代理、FlareSolverr 过墙、Cookie 与请求间隔。不熟悉时保持默认即可。",
   ];
 
@@ -862,8 +858,8 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               </div>
             </div>
           </div>
-          {DETAIL_FIELD_LABELS.map(({ key, label }) => {
-            const rule = definition.detail.fields[key] || EMPTY_RULE;
+          {DETAIL_FIELD_LABELS.map(({ key, label, multiple }) => {
+            const rule = definition.detail.fields[key] || { ...EMPTY_RULE, multiple: Boolean(multiple) };
             return (
               <div className="rule-row" key={key}>
                 <label style={{ fontSize: 12, color: "var(--muted)" }}>{label}</label>
@@ -935,8 +931,10 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         </>
       )}
 
-      {step === 3 && (
+      {step === 2 && (
         <>
+          <hr style={{ border: "none", borderTop: "1px dashed var(--border)", margin: "18px 0" }} />
+          <h4 style={{ margin: "0 0 10px" }}>磁力链接从哪里获取</h4>
           <div className="magnet-help">
             <h5>磁力获取方式怎么选？</h5>
             <ul>
@@ -1260,7 +1258,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         </>
       )}
 
-      {step === 4 && (
+      {step === 3 && (
         <>
           <h4 style={{ margin: "0 0 10px" }}>网络与防风控策略</h4>
           <div className="form-grid">

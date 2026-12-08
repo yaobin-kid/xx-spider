@@ -72,6 +72,7 @@ class MovieSummaryOut(BaseModel):
 class MovieDetailOut(MovieSummaryOut):
     detailLocalPath: str
     coverLocalPath: str
+    imageCount: int = 0
     magnets: list[MagnetOut] = Field(default_factory=list)
 
 

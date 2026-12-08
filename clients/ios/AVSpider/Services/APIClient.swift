@@ -64,9 +64,11 @@ final class ResponseCache {
 final class CoverImageCache {
     static let shared = CoverImageCache()
     private let cache = NSCache<NSNumber, UIImage>()
+    private let galleryCache = NSCache<NSString, UIImage>()
 
     private init() {
         cache.countLimit = 200
+        galleryCache.countLimit = 400
     }
 
     func image(for movieId: Int) -> UIImage? {
@@ -75,6 +77,14 @@ final class CoverImageCache {
 
     func store(_ image: UIImage, for movieId: Int) {
         cache.setObject(image, forKey: NSNumber(value: movieId))
+    }
+
+    func galleryImage(movieId: Int, index: Int) -> UIImage? {
+        galleryCache.object(forKey: "\(movieId)-\(index)" as NSString)
+    }
+
+    func storeGallery(_ image: UIImage, movieId: Int, index: Int) {
+        galleryCache.setObject(image, forKey: "\(movieId)-\(index)" as NSString)
     }
 }
 
@@ -209,6 +219,18 @@ final class APIClient: ObservableObject {
         try validateHTTP(resp, data: data)
         guard let image = UIImage(data: data) else { return nil }
         CoverImageCache.shared.store(image, for: movieId)
+        return image
+    }
+
+    func fetchMovieImage(movieId: Int, index: Int) async throws -> UIImage? {
+        if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
+            return cached
+        }
+        let req = try makeRequest(path: "/api/movies/\(movieId)/images/\(index)")
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp, data: data)
+        guard let image = UIImage(data: data) else { return nil }
+        CoverImageCache.shared.storeGallery(image, movieId: movieId, index: index)
         return image
     }
 

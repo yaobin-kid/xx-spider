@@ -73,6 +73,9 @@ FIELD_ALIASES = {
     "detail_url": "detailUrl",
     "cover_url": "coverUrl",
     "cover_referer": "coverReferer",
+    "gallery_urls": "galleryUrls",
+    "gallery": "galleryUrls",
+    "samples": "galleryUrls",
     "release_date": "releaseDate",
     "rating_score": "ratingScore",
 }
@@ -255,6 +258,7 @@ def normalize_movie_item(raw: dict[str, Any], *, detail_url: str = "", list_url:
         "tags": tags,
         "detailUrl": final_detail_url,
         "coverUrl": _to_text(mapped.get("coverUrl")),
+        "galleryUrls": _to_list(mapped.get("galleryUrls")),
         "coverReferer": _to_text(mapped.get("coverReferer")) or final_detail_url or list_url,
         "detailHtml": str(mapped.get("detailHtml") or ""),
         "magnets": magnets,

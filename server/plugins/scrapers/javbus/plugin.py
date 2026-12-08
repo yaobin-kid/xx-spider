@@ -222,6 +222,18 @@ def _parse_detail(html: str, detail_url: str) -> dict[str, Any]:
     cover_el = soup.select_one(".bigImage img") or soup.select_one("img[src*='/imgs/cover/']")
     cover_url = urljoin(detail_url, str(cover_el.get("src") or "").strip()) if cover_el else ""
 
+    gallery: list[str] = []
+    for node in soup.select("#sample-waterfall a.sample-box, a.sample-box"):
+        href = str(node.get("href") or "").strip()
+        if not href:
+            img = node.select_one("img")
+            href = str(img.get("src") or "").strip() if img else ""
+        if not href:
+            continue
+        image_url = urljoin(detail_url, href)
+        if image_url not in gallery:
+            gallery.append(image_url)
+
     gid_match = GID_RE.search(html)
     uc_match = UC_RE.search(html)
     img_match = IMG_RE.search(html)
@@ -240,6 +252,7 @@ def _parse_detail(html: str, detail_url: str) -> dict[str, Any]:
         "actors": actors,
         "tags": tags,
         "coverUrl": cover_url,
+        "galleryUrls": gallery[:24],
         "gid": gid,
         "uc": uc,
         "coverPath": cover_path,
@@ -340,6 +353,7 @@ async def run(payload: dict[str, Any]) -> dict[str, Any]:
                 "detailUrl": detail_url,
                 "coverUrl": parsed["coverUrl"],
                 "coverReferer": detail_url,
+                "galleryUrls": parsed.get("galleryUrls") or [],
                 "tags": parsed["tags"],
                 "magnets": magnets,
             }

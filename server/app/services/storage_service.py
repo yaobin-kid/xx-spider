@@ -112,6 +112,29 @@ class StorageService:
         ctype, _ = mimetypes.guess_type(str(resolved))
         return resolved.read_bytes(), ctype or "image/jpeg"
 
+    def save_gallery_bytes(
+        self,
+        *,
+        source_id: str,
+        external_id: str,
+        index: int,
+        data: bytes,
+        content_type: str | None = None,
+        image_url: str = "",
+    ) -> str:
+        """Save one detail gallery image under data/gallery/{source}/{YYYY}/{MM}/."""
+        now = datetime.now(timezone.utc)
+        safe_source = _safe_segment(source_id, "default")
+        safe_id = _safe_segment(external_id, "")
+        if not safe_id:
+            safe_id = hashlib.sha1(image_url.encode("utf-8")).hexdigest()[:16]
+        ext = _guess_image_ext(content_type, image_url)
+        target_dir = self.data_dir / "gallery" / safe_source / f"{now.year:04d}" / f"{now.month:02d}"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_file = target_dir / f"{safe_id}_{index:02d}{ext}"
+        target_file.write_bytes(data)
+        return target_file.relative_to(self.data_dir).as_posix()
+
     def read_detail_html(self, relative_path: str) -> str | None:
         resolved = self.resolve_relative(relative_path)
         if not resolved or not resolved.is_file():
