@@ -225,9 +225,24 @@ def _parse_detail(html: str, detail_url: str) -> dict[str, Any]:
     gallery: list[str] = []
     for node in soup.select("#sample-waterfall a.sample-box, a.sample-box"):
         href = str(node.get("href") or "").strip()
-        if not href:
-            img = node.select_one("img")
-            href = str(img.get("src") or "").strip() if img else ""
+        img = node.select_one("img")
+        candidates = [href]
+        if img is not None:
+            candidates.extend(
+                [
+                    str(img.get("data-src") or "").strip(),
+                    str(img.get("data-original") or "").strip(),
+                    str(img.get("src") or "").strip(),
+                ]
+            )
+        href = next(
+            (
+                c
+                for c in candidates
+                if c and re.search(r"\.(?:jpe?g|png|webp|gif|avif)(?:\?|$)", c, re.IGNORECASE)
+            ),
+            "",
+        )
         if not href:
             continue
         image_url = urljoin(detail_url, href)

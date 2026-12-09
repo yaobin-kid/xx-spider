@@ -14,9 +14,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from bs4 import BeautifulSoup
+
 from server.app.config import Settings
 from server.app.main import create_app
 from server.app.models import CustomSourceDefinition, MagnetConfig
+from server.app.services.custom_scraper_service import _best_image_src, _pick_largest_srcset
 
 
 @pytest.fixture()
@@ -333,6 +336,22 @@ def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestCli
     assert test_client.get(f"/api/movies/{movie['id']}/images/0", headers=headers).status_code == 404
     listing = test_client.get("/api/movies", headers=headers).json()
     assert listing["total"] == 0
+
+
+def test_srcset_and_lazy_image_pick_best_url() -> None:
+    assert (
+        _pick_largest_srcset("t.jpg 320w, m.jpg 640w, l.jpg 1280w")
+        == "l.jpg"
+    )
+    assert _pick_largest_srcset("small.jpg 1x, large.jpg 2x") == "large.jpg"
+
+    lazy = BeautifulSoup('<img src="/thumb.jpg" data-src="/full.jpg">', "html.parser").img
+    assert _best_image_src(lazy) == "/full.jpg"
+
+    srcset = BeautifulSoup(
+        '<img src="/default.jpg" srcset="/a.jpg 480w, /b.jpg 1600w">', "html.parser"
+    ).img
+    assert _best_image_src(srcset) == "/b.jpg"
 
 
 def test_list_cover_used_when_detail_cover_missing(test_client: TestClient) -> None:

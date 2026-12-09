@@ -65,7 +65,7 @@ BROWSER_HEADERS = {
     "Sec-Fetch-Site": "same-origin",
     "Upgrade-Insecure-Requests": "1",
 }
-URL_ATTRS = {"href", "src", "data-src", "data-original", "poster", "action"}
+URL_ATTRS = {"href", "src", "srcset", "data-src", "data-original", "poster", "action"}
 
 # 用户规则里允许直接使用的标准字段，其余键会原样保留在 item 中
 FIELD_ALIASES = {
@@ -143,6 +143,51 @@ def _apply_regex(value: str, pattern: str, group: int) -> str:
         return match.group(0)
 
 
+def _pick_largest_srcset(value: str) -> str:
+    """Pick the highest-resolution URL from a srcset attribute."""
+    best_url = ""
+    best_score = -1.0
+    for part in str(value or "").split(","):
+        bits = part.strip().split()
+        if not bits:
+            continue
+        url = bits[0]
+        score = 0.0
+        if len(bits) > 1:
+            desc = bits[1].lower().strip()
+            try:
+                if desc.endswith("w"):
+                    score = float(desc[:-1])
+                elif desc.endswith("x"):
+                    score = float(desc[:-1]) * 1000.0
+            except ValueError:
+                score = 0.0
+        if url and score > best_score:
+            best_url, best_score = url, score
+    return best_url
+
+
+def _best_image_src(el: Any) -> str:
+    """Return the highest-quality image URL available on an element.
+
+    Many gallery pages lazy-load a tiny placeholder in ``src`` while the real
+    image lives in ``data-src``/``data-original`` or a wide ``srcset`` entry.
+    Using those avoids saving blurry thumbnails.
+    """
+    src = str(el.get("src") or "").strip()
+    # Lazy-loaded images often keep a tiny placeholder in src; the real URL is
+    # in a data-* attribute, so prefer those when present.
+    for key in ("data-original", "data-src", "data-lazy-src", "data-echo", "data-url"):
+        candidate = str(el.get(key) or "").strip()
+        if candidate and not candidate.startswith("data:") and candidate != src:
+            return candidate
+    for key in ("srcset", "data-srcset"):
+        best = _pick_largest_srcset(str(el.get(key) or ""))
+        if best:
+            return best
+    return src
+
+
 def extract_value(
     node: Any,
     rule: Any,
@@ -164,6 +209,10 @@ def extract_value(
             raw = el.get_text(" ", strip=True)
         elif attr == "html":
             raw = el.decode_contents() if hasattr(el, "decode_contents") else str(el)
+        elif attr == "srcset":
+            raw = _pick_largest_srcset(str(el.get("srcset") or el.get("data-srcset") or ""))
+        elif attr == "src":
+            raw = _best_image_src(el)
         else:
             raw = el.get(attr) or ""
         raw = str(raw).strip()

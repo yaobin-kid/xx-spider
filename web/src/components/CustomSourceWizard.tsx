@@ -337,9 +337,28 @@ function SelectorHelp() {
           <li>
             图片懒加载时可直接在选择器属性栏填 <code>data-src</code> 或 <code>data-original</code>
           </li>
+          <li>
+            剧照/封面模糊通常不是下载超时，而是选到了缩略图：优先选 <code>a</code> 的{" "}
+            <code>href</code>（原图地址），或属性选 <code>srcset</code> 自动取最大尺寸
+          </li>
         </ul>
 
-        <h5>6. 正则清洗</h5>
+        <h5>6. 剧照为什么保存下来是模糊的</h5>
+        <ul>
+          <li>
+            页面上的 <code>&lt;img src&gt;</code> 经常只是预览图，真正的原图在{" "}
+            <code>a[href]</code>、<code>data-src</code>、<code>data-original</code> 或{" "}
+            <code>srcset</code> 里
+          </li>
+          <li>
+            推荐：选择器选 <code>a</code>，属性选 <code>href</code>；如果图片直接在{" "}
+            <code>img</code> 上，属性选 <code>srcset</code> 或 <code>src</code>
+            （程序会自动优先取 data-src/srcset 中最大的图）
+          </li>
+          <li>下载是完整读取的，超时会报错而不是保存半张图，所以模糊基本都来自缩略图地址</li>
+        </ul>
+
+        <h5>7. 正则清洗</h5>
         <ul>
           <li>默认取第 1 个括号捕获组，分组序号可调整；不写括号时取整个匹配</li>
           <li>
@@ -352,7 +371,7 @@ function SelectorHelp() {
           <li>演员、标签这类多值字段请勾选“多条”，匹配到的所有结果会收集并去重</li>
         </ul>
 
-        <h5>7. 实战示例：从「發行日期」p 里取年份</h5>
+        <h5>8. 实战示例：从「發行日期」p 里取年份</h5>
         <pre>{`<p><span class="header">發行日期:</span> 2026-12-18</p>`}</pre>
         <ul>
           <li>
@@ -380,7 +399,7 @@ function SelectorHelp() {
           class + <code>nth-of-type</code> 序号，再用正则从整段文本里截取需要的时间。
         </p>
 
-        <h5>8. 调试建议</h5>
+        <h5>9. 调试建议</h5>
         <ul>
           <li>先点“抓取 HTML”，在预览里搜索标题/番号附近的标签结构，再写选择器</li>
           <li>列表字段只在“当前条目”内查找；详情字段在整页查找</li>
@@ -772,6 +791,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   <option value="text">text 文本</option>
                   <option value="href">href 链接</option>
                   <option value="src">src 图片</option>
+                  <option value="srcset">srcset（自动取最大图）</option>
                   <option value="data-src">data-src 懒加载图片</option>
                   <option value="data-original">data-original 懒加载图片</option>
                   <option value="title">title 属性</option>
@@ -876,6 +896,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   <option value="text">text 文本</option>
                   <option value="href">href 链接</option>
                   <option value="src">src 图片</option>
+                  <option value="srcset">srcset（自动取最大图）</option>
                   <option value="data-src">data-src 懒加载图片</option>
                   <option value="data-original">data-original 懒加载图片</option>
                   <option value="title">title 属性</option>
