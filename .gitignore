@@ -13,4 +13,5 @@ clients/ios/*.xcodeproj/
 .env
 .env.*
 !.env.example
+deploy/certs/
 
