@@ -203,20 +203,21 @@ private struct DetailGalleryPage: View {
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            Color(white: 0.08)
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ProgressView()
-                    .tint(.white)
+        // 用 Color 作为布局基准、图片放进 overlay：
+        // overlay 不参与父视图尺寸计算，图片再大也不会撑宽页面导致整体变形。
+        Color(white: 0.08)
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-        .task(id: index) {
+            .clipped()
+            .task(id: index) {
             if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
                 image = cached
                 onLoaded(cached)
@@ -472,23 +473,25 @@ struct MovieDetailView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 300)
             } else {
-                ZStack {
-                    if let coverImage {
-                        Image(uiImage: coverImage)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Image(systemName: "film")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
+                Color(white: 0.14)
+                    .overlay {
+                        if let coverImage {
+                            Image(uiImage: coverImage)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image(systemName: "film")
+                                .font(.largeTitle)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    viewerTarget = .cover
-                }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 300)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        viewerTarget = .cover
+                    }
             }
         }
         .frame(maxWidth: .infinity)
