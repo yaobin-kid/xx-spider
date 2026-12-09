@@ -63,12 +63,13 @@ def _inline_decoded_html(text: str) -> str:
             decoded = base64.b64decode(raw, validate=False).decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             continue
-        if "<" in decoded and ">" in decoded:
+        if re.search(r"<[a-zA-Z][^>]*>", decoded):
             extras.append(decoded)
 
     if not extras:
         return text
-    return text + "\n" + "\n".join(extras)
+    # 放在最前面，向导里“抓取 HTML”预览能直接看到真实结构
+    return "\n".join(extras) + "\n" + text
 
 SIZE_RE = re.compile(r"([\d.]+)\s*(TB|GB|MB|KB|B)\b", re.IGNORECASE)
 CF_MARKERS = (
@@ -531,6 +532,11 @@ class CustomScraperService:
             proxy_url = self.network.resolve_proxy_for_source(source_key)
         solver_url = str(cf.get("solverUrl") or "").strip()
         use_solver = bool(net.useFlareSolverr and solver_url)
+        if net.forceRender and method.upper() == "GET" and not use_solver:
+            raise RuntimeError(
+                "已勾选“始终用浏览器渲染”，但没有可用的 FlareSolverr："
+                "请先在 设置 → 网络 → FlareSolverr 求解地址 里填写地址并确认服务已启动"
+            )
         timeout_sec = max(int(net.timeoutSec or 25), 5)
         attempts = max(1, int(net.retries or 1)) + 1
 
@@ -553,9 +559,10 @@ class CustomScraperService:
                     if with_meta:
                         return solved_html, 200, "text/html; charset=utf-8", url
                     return solved_html
+                raise RuntimeError("FlareSolverr 返回了空页面")
             except Exception as exc:  # noqa: BLE001
-                # 渲染失败时退回普通请求，尽量不影响采集
-                last_exc = exc
+                # 明确要求渲染时不再静默退回普通请求，否则拿到的仍是未渲染的空壳
+                raise RuntimeError(f"浏览器渲染失败: {exc}") from exc
 
         for attempt in range(attempts):
             await self._wait_turn(source_key, definition, delay_ms)

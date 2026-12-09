@@ -1312,6 +1312,9 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 />
                 始终用浏览器渲染页面（JS 动态输出 / SPA 站点）
               </label>
+              <p style={{ fontSize: 12, color: "var(--muted)", margin: 0 }}>
+                需要先在「设置 → 网络」里填写 FlareSolverr 求解地址并确保服务已启动；未配置时会直接提示错误，不会静默返回未渲染的 HTML。
+              </p>
             </div>
             <div className="field">
               <label>Cookie（分号分隔 key=value）</label>
