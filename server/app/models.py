@@ -274,6 +274,8 @@ class DetailConfig(BaseModel):
 class CustomNetworkConfig(BaseModel):
     useProxy: bool = True
     useFlareSolverr: bool = True
+    # 始终用 FlareSolverr 渲染页面，适用于内容由 JS 动态生成、直接请求只有空壳的站点
+    forceRender: bool = False
     cookie: str = ""
     userAgent: str = ""
     headers: dict[str, str] = Field(default_factory=dict)

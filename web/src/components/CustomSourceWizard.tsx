@@ -115,6 +115,7 @@ function defaultDefinition(): CustomDefinition {
     network: {
       useProxy: true,
       useFlareSolverr: true,
+      forceRender: false,
       cookie: "",
       userAgent: "",
       headers: {},
@@ -664,7 +665,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     "填写站点地址和列表页地址，抓取列表 HTML，确认条目选择器能选中每一部影片。",
     "在每一条影片内部提取详情链接、标题、封面等字段，然后点“测试列表规则”。",
     "在详情页提取番号、日期、时长、片商、演员、标签、封面和剧照（可多张），再配置磁力链接来源，并分别测试。",
-    "设置代理、FlareSolverr 过墙、Cookie 与请求间隔。不熟悉时保持默认即可。",
+    "设置代理、FlareSolverr 过墙、Cookie 与请求间隔。页面内容由 JS 动态生成时，勾选“始终用浏览器渲染”。",
   ];
 
   return (
@@ -1301,6 +1302,15 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   onChange={(e) => patch((d) => (d.network.useFlareSolverr = e.target.checked))}
                 />
                 命中 Cloudflare 时使用 FlareSolverr 过墙
+              </label>
+              <label style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--text)" }}>
+                <input
+                  type="checkbox"
+                  style={{ width: "auto" }}
+                  checked={definition.network.forceRender === true}
+                  onChange={(e) => patch((d) => (d.network.forceRender = e.target.checked))}
+                />
+                始终用浏览器渲染页面（JS 动态输出 / SPA 站点）
               </label>
             </div>
             <div className="field">

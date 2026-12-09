@@ -15,6 +15,7 @@ It supports:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -41,6 +42,33 @@ from ..models import (
 from .network_service import NetworkService
 
 logger = logging.getLogger(__name__)
+
+_BASE64_ATOB_RE = re.compile(r"atob\(\s*['\"]([A-Za-z0-9+/=\s]+)['\"]\s*\)")
+
+
+def _inline_decoded_html(text: str) -> str:
+    """展开 ``<script>...atob('base64')...</script>`` 里编码的 HTML。
+
+    部分站点不直接返回内容，而是把 HTML base64 后由 JS 写回页面
+    （``decodeURIComponent(escape(atob("...")))`` + ``innerHTML``）。
+    这里直接把解码结果拼回响应文本，CSS 规则即可正常匹配，无需浏览器渲染。
+    """
+    if "atob(" not in text:
+        return text
+
+    extras: list[str] = []
+    for match in _BASE64_ATOB_RE.finditer(text):
+        raw = re.sub(r"\s+", "", match.group(1))
+        try:
+            decoded = base64.b64decode(raw, validate=False).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            continue
+        if "<" in decoded and ">" in decoded:
+            extras.append(decoded)
+
+    if not extras:
+        return text
+    return text + "\n" + "\n".join(extras)
 
 SIZE_RE = re.compile(r"([\d.]+)\s*(TB|GB|MB|KB|B)\b", re.IGNORECASE)
 CF_MARKERS = (
@@ -507,6 +535,28 @@ class CustomScraperService:
         attempts = max(1, int(net.retries or 1)) + 1
 
         last_exc: Exception | None = None
+
+        # 强制渲染：内容由 JS 动态生成时，直接请求只能拿到空壳，先交给浏览器渲染
+        if use_solver and net.forceRender and method.upper() == "GET":
+            try:
+                solved_html, solved_cookies, solved_ua = await self.network.solve_with_flaresolverr(
+                    url,
+                    solver_url=solver_url,
+                    proxy_url=proxy_url,
+                    timeout_ms=max(timeout_sec * 1000, 30000),
+                )
+                if solved_html.strip():
+                    solved_html = _inline_decoded_html(solved_html)
+                    cookies.update(solved_cookies)
+                    if solved_ua:
+                        headers["User-Agent"] = solved_ua
+                    if with_meta:
+                        return solved_html, 200, "text/html; charset=utf-8", url
+                    return solved_html
+            except Exception as exc:  # noqa: BLE001
+                # 渲染失败时退回普通请求，尽量不影响采集
+                last_exc = exc
+
         for attempt in range(attempts):
             await self._wait_turn(source_key, definition, delay_ms)
             try:
@@ -542,7 +592,7 @@ class CustomScraperService:
                             content="Submit=%E7%A2%BA%E8%AA%8D",
                         )
                         resp = await client.request(method.upper(), url, **request)
-                    text = resp.text
+                    text = _inline_decoded_html(resp.text)
                     if resp.status_code in (403, 503) and any(
                         marker in text.lower() for marker in CF_MARKERS
                     ):
@@ -556,6 +606,7 @@ class CustomScraperService:
                             cookies.update(solved_cookies)
                             if solved_ua:
                                 headers["User-Agent"] = solved_ua
+                            solved_html = _inline_decoded_html(solved_html)
                             if with_meta:
                                 return solved_html, 200, "text/html", url
                             return solved_html

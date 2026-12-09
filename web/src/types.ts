@@ -205,6 +205,7 @@ export interface CustomDefinition {
   network: {
     useProxy: boolean;
     useFlareSolverr: boolean;
+    forceRender?: boolean;
     cookie: string;
     userAgent: string;
     headers: Record<string, string>;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import sys
 from pathlib import Path
@@ -19,7 +20,11 @@ from bs4 import BeautifulSoup
 from server.app.config import Settings
 from server.app.main import create_app
 from server.app.models import CustomSourceDefinition, MagnetConfig
-from server.app.services.custom_scraper_service import _best_image_src, _pick_largest_srcset
+from server.app.services.custom_scraper_service import (
+    _best_image_src,
+    _inline_decoded_html,
+    _pick_largest_srcset,
+)
 
 
 @pytest.fixture()
@@ -352,6 +357,46 @@ def test_srcset_and_lazy_image_pick_best_url() -> None:
         '<img src="/default.jpg" srcset="/a.jpg 480w, /b.jpg 1600w">', "html.parser"
     ).img
     assert _best_image_src(srcset) == "/b.jpg"
+
+
+def test_inline_base64_html_script_is_decoded() -> None:
+    inner = '<div class="post grid"><a href="/detail/AAA-001">AAA-001 标题</a></div>'
+    encoded = base64.b64encode(inner.encode("utf-8")).decode("ascii")
+    shell = (
+        '<div id="Grid_id"><script>'
+        f'var c = decodeURIComponent(escape(atob("{encoded}")));'
+        'document.getElementById("Grid_id").innerHTML = c;'
+        "</script></div>"
+    )
+
+    merged = _inline_decoded_html(shell)
+    assert 'class="post grid"' in merged
+    assert "AAA-001 标题" in merged
+
+
+def test_inline_decoded_html_keeps_plain_html() -> None:
+    html = "<html><body><div class='item'>plain</div></body></html>"
+    assert _inline_decoded_html(html) == html
+
+
+def test_encoded_list_html_can_be_parsed(test_client: TestClient) -> None:
+    service = test_client.app.state.container.custom_scraper
+    definition = CustomSourceDefinition(**DEFINITION)
+    encoded = base64.b64encode(LIST_HTML.encode("utf-8")).decode("ascii")
+    shell = (
+        '<div id="Grid_id"><script>'
+        f'var c = decodeURIComponent(escape(atob("{encoded}")));'
+        'document.getElementById("Grid_id").innerHTML = c;'
+        "</script></div>"
+    )
+
+    items, _ = service.parse_list_page(
+        _inline_decoded_html(shell),
+        "http://mock.local/list",
+        definition,
+    )
+    assert len(items) == 2
+    assert items[0]["title"].startswith("AAA-001")
 
 
 def test_list_cover_used_when_detail_cover_missing(test_client: TestClient) -> None:
