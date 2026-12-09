@@ -154,7 +154,7 @@ export function ScraperGuide() {
           </p>
         </li>
         <li>
-          <strong>配置详情页与磁力规则（第 3 步）</strong>
+          <strong>配置详情页与磁力规则（第 4 步）</strong>
           <p>
             点“抓取详情 HTML”查看详情结构，填写番号、发行日期、时长、片商、演员、标签、封面、剧照；
             演员/标签/剧照这类多个值的字段勾选“多条”。填好后点“测试详情规则”确认。
@@ -655,17 +655,17 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   };
 
   const stepPills = [
-    "1. 基本信息",
-    "2. 列表字段",
-    "3. 详情字段与磁力",
-    "4. 网络与频率",
+    "1. 网络与频率",
+    "2. 基本信息",
+    "3. 列表字段",
+    "4. 详情字段与磁力",
   ];
 
   const stepDescriptions = [
+    "先配置代理、FlareSolverr、Cookie 与请求间隔。后面的列表和详情测试都会直接使用这里的设置，便于排查规则问题。",
     "填写站点地址和列表页地址，抓取列表 HTML，确认条目选择器能选中每一部影片。",
     "在每一条影片内部提取详情链接、标题、封面等字段，然后点“测试列表规则”。",
-    "在详情页提取番号、日期、时长、片商、演员、标签、封面和剧照（可多张），再配置磁力链接来源，并分别测试。",
-    "设置代理、FlareSolverr 过墙、Cookie 与请求间隔。页面内容由 JS 动态生成时，勾选“始终用浏览器渲染”。",
+    "在详情页提取番号、日期、时长、片商、演员、标签、封面和剧照（可多张），再配置磁力链接来源，并分别测试。页面由 JS 动态生成时可回到第 1 步开启浏览器渲染。",
   ];
 
   return (
@@ -691,7 +691,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         <input value={name} placeholder="例如：JavBus 无码区" onChange={(e) => setName(e.target.value)} />
       </div>
 
-      {step === 0 && (
+      {step === 1 && (
         <>
           <div className="form-grid">
             <div className="field">
@@ -765,7 +765,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         </>
       )}
 
-      {step === 1 && (
+      {step === 2 && (
         <>
           <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 0 }}>
             在列表条目内用 CSS 选择器提取字段。属性可选：text（文本）/ href（链接）/ src（图片）/
@@ -848,7 +848,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         </>
       )}
 
-      {step === 2 && (
+      {step === 3 && (
         <>
           <div className="form-grid">
             <div className="field">
@@ -953,7 +953,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         </>
       )}
 
-      {step === 2 && (
+      {step === 3 && (
         <>
           <hr style={{ border: "none", borderTop: "1px dashed var(--border)", margin: "18px 0" }} />
           <h4 style={{ margin: "0 0 10px" }}>磁力链接从哪里获取</h4>
@@ -1280,7 +1280,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         </>
       )}
 
-      {step === 3 && (
+      {step === 0 && (
         <>
           <h4 style={{ margin: "0 0 10px" }}>网络与防风控策略</h4>
           <div className="form-grid">
