@@ -211,6 +211,92 @@ private struct DetailGalleryPage: View {
     }
 }
 
+enum DetailImageViewerTarget: Identifiable, Equatable {
+    case cover
+    case gallery(Int)
+
+    var id: String {
+        switch self {
+        case .cover: return "cover"
+        case .gallery(let index): return "gallery-\(index)"
+        }
+    }
+}
+
+/// 全屏大图查看器：先展示已缓存的图片，未命中时自行加载并显示进度。
+private struct DetailImageViewerScreen: View {
+    @EnvironmentObject var api: APIClient
+    @Environment(\.dismiss) private var dismiss
+    let movieId: Int
+    let target: DetailImageViewerTarget
+    let initialImage: UIImage?
+
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                ZoomableCoverView(image: image)
+            } else {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    if failed {
+                        VStack(spacing: 10) {
+                            Image(systemName: "photo.badge.exclamationmark")
+                                .font(.largeTitle)
+                            Text("图片加载失败")
+                                .font(.footnote)
+                        }
+                        .foregroundStyle(.white.opacity(0.8))
+                    } else {
+                        ProgressView("正在加载大图...")
+                            .tint(.white)
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if image == nil {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(16)
+                }
+            }
+        }
+        .task(id: target.id) { await load() }
+    }
+
+    private func load() async {
+        if let initialImage {
+            image = initialImage
+            return
+        }
+        switch target {
+        case .cover:
+            if let cached = CoverImageCache.shared.image(for: movieId) {
+                image = cached
+                return
+            }
+            image = try? await api.fetchCoverImage(movieId: movieId)
+        case .gallery(let index):
+            if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
+                image = cached
+                return
+            }
+            image = try? await api.fetchMovieImage(movieId: movieId, index: index)
+        }
+        if image == nil {
+            failed = true
+        }
+    }
+}
+
 struct MovieDetailView: View {
     @EnvironmentObject var api: APIClient
     @Environment(\.dismiss) private var dismiss
@@ -220,8 +306,7 @@ struct MovieDetailView: View {
     @State private var detail: MovieDetail?
     @State private var coverImage: UIImage?
     @State private var sourceName = ""
-    @State private var viewerImage: UIImage?
-    @State private var showCoverViewer = false
+    @State private var viewerTarget: DetailImageViewerTarget?
     @State private var showDeleteConfirm = false
     @State private var deleting = false
     @State private var galleryPage = 0
@@ -320,13 +405,12 @@ struct MovieDetailView: View {
             Text("本地封面、剧照、详情和下载记录会一并删除，下载器中的任务不受影响。")
         }
         .task { await loadDetail() }
-        .fullScreenCover(isPresented: $showCoverViewer) {
-            if let viewerImage {
-                ZoomableCoverView(image: viewerImage)
-            } else {
-                Color.black.ignoresSafeArea()
-                    .onTapGesture { showCoverViewer = false }
-            }
+        .fullScreenCover(item: $viewerTarget) { target in
+            DetailImageViewerScreen(
+                movieId: movieId,
+                target: target,
+                initialImage: initialImage(for: target)
+            )
         }
     }
 
@@ -361,10 +445,7 @@ struct MovieDetailView: View {
                         }
                         .tag(idx)
                         .onTapGesture {
-                            if let img = galleryLoaded[idx] {
-                                viewerImage = img
-                                showCoverViewer = true
-                            }
+                            viewerTarget = .gallery(idx)
                         }
                     }
                 }
@@ -389,9 +470,7 @@ struct MovieDetailView: View {
                 .padding(.bottom, 12)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    guard let coverImage else { return }
-                    viewerImage = coverImage
-                    showCoverViewer = true
+                    viewerTarget = .cover
                 }
             }
         }
@@ -672,6 +751,15 @@ struct MovieDetailView: View {
         }
     }
 
+    private func initialImage(for target: DetailImageViewerTarget) -> UIImage? {
+        switch target {
+        case .cover:
+            return coverImage
+        case .gallery(let index):
+            return galleryLoaded[index]
+        }
+    }
+
     private func loadDetail() async {
         do {
             async let detailTask = api.fetchMovieDetail(id: movieId, markViewed: true)
@@ -685,7 +773,7 @@ struct MovieDetailView: View {
                 ?? fetchedDetail.sourceId
             galleryPage = 0
             galleryLoaded = [:]
-            viewerImage = nil
+            viewerTarget = nil
             onUpdated?()
         } catch {
             showToast(error.localizedDescription)
