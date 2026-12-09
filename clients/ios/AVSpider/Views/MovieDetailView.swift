@@ -203,21 +203,19 @@ private struct DetailGalleryPage: View {
     @State private var image: UIImage?
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color(white: 0.08)
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                } else {
-                    ProgressView()
-                        .tint(.white)
-                }
+        ZStack {
+            Color(white: 0.08)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ProgressView()
+                    .tint(.white)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .task(id: index) {
             if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
                 image = cached
@@ -471,6 +469,7 @@ struct MovieDetailView: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .always))
+                .frame(maxWidth: .infinity)
                 .frame(height: 300)
             } else {
                 Group {
