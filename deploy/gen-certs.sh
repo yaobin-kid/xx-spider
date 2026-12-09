@@ -10,7 +10,9 @@
 #
 # 示例:
 #   ./gen-certs.sh issue av.example.com,192.168.1.10
+#   ./gen-certs.sh issue '*.example.com'                通配符证书，覆盖任意一级子域名
 #   # 只用 IP 直连时也建议同时带上域名，方便以后切换
+#   # 通配符一定要加引号，否则会被当前目录下的同名文件展开
 #
 # 产物:
 #   deploy/certs/root/rootCA.key    根私钥（务必备份并离线保存，泄露等于所有设备失守）
@@ -26,6 +28,8 @@
 #   3. 需要 OpenSSL 1.1.1+（用到 -addext）。
 
 set -euo pipefail
+# 关闭通配符展开，允许直接传 *.ybns.pw 这类参数
+set -f
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CERTS_DIR="${CERTS_DIR:-$SCRIPT_DIR/certs}"
@@ -210,6 +214,9 @@ usage() {
 示例:
   ./gen-certs.sh init-ca
   ./gen-certs.sh issue av.example.com,192.168.1.10
+  ./gen-certs.sh issue '*.example.com'
+  通配符证书覆盖任意一级子域名（a.example.com），不含 example.com 本身，也不含多级（a.b.example.com）；
+  需要这些就一起写上：./gen-certs.sh issue '*.example.com,example.com'
 
 可用环境变量:
   ROOT_DAYS  根证书有效天数，默认 3650
