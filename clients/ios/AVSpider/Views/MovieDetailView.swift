@@ -472,22 +472,19 @@ struct MovieDetailView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 300)
             } else {
-                Group {
+                ZStack {
                     if let coverImage {
                         Image(uiImage: coverImage)
                             .resizable()
-                            .scaledToFit()
+                            .scaledToFill()
                     } else {
-                        ZStack {
-                            Color(white: 0.14)
-                            Image(systemName: "film").font(.largeTitle).foregroundStyle(.secondary)
-                        }
+                        Image(systemName: "film")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .frame(width: 156, height: 230)
-                .cornerRadius(14)
-                .shadow(color: .black.opacity(0.6), radius: 16, y: 8)
-                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 .contentShape(Rectangle())
                 .onTapGesture {
                     viewerTarget = .cover
