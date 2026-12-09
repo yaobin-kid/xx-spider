@@ -375,6 +375,7 @@ struct MovieFeedView: View {
     @State private var pickerMovie: MovieSummary?
     @State private var toastMessage: String?
     @State private var detailPath: [Int] = []
+    @State private var didInitialLoad = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -522,7 +523,13 @@ struct MovieFeedView: View {
                 }
                 .environmentObject(api)
             }
-            .task { await reload() }
+            .task {
+                // 从详情页返回时 .task 可能重新执行，这里保证只在首次进入时加载，
+                // 否则会把 currentPage 重置为 1、列表退回第一页
+                guard !didInitialLoad else { return }
+                didInitialLoad = true
+                await reload()
+            }
         }
     }
 
