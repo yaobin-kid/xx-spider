@@ -24,6 +24,7 @@ from server.app.services.custom_scraper_service import (
     _best_image_src,
     _inline_decoded_html,
     _pick_largest_srcset,
+    extract_value,
 )
 
 
@@ -377,6 +378,26 @@ def test_inline_base64_html_script_is_decoded() -> None:
 def test_inline_decoded_html_keeps_plain_html() -> None:
     html = "<html><body><div class='item'>plain</div></body></html>"
     assert _inline_decoded_html(html) == html
+
+
+def test_extract_image_from_onmouseover_attribute() -> None:
+    html = (
+        '<div class="item">'
+        '<img src="http://pic.javbooks.com/uncen/s/2026/12/115987_HEYZO-3999.jpg" '
+        "onmouseover=\"showtrail('http://pic.javbooks.com/uncen/b/2026/12/115987_HEYZO-3999.jpg','',10,10)\">"
+        "</div>"
+    )
+    node = BeautifulSoup(html, "html.parser").div
+    value = extract_value(
+        node,
+        {
+            "selector": "img",
+            "attr": "onmouseover",
+            "regex": r"showtrail\(\s*['\"]([^'\"]+)['\"]",
+        },
+        "http://pic.javbooks.com",
+    )
+    assert value == "http://pic.javbooks.com/uncen/b/2026/12/115987_HEYZO-3999.jpg"
 
 
 def test_encoded_list_html_can_be_parsed(test_client: TestClient) -> None:

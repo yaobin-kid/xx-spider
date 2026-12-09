@@ -356,6 +356,10 @@ function SelectorHelp() {
             <code>img</code> 上，属性选 <code>srcset</code> 或 <code>src</code>
             （程序会自动优先取 data-src/srcset 中最大的图）
           </li>
+          <li>
+            大图写在 <code>onmouseover</code> / <code>onclick</code> 属性里时：属性框直接输入属性名（如{" "}
+            <code>onmouseover</code>），正则填 <code>showtrail\(\s*['"]([^'"]+)['"]</code> 即可取出其中的地址
+          </li>
           <li>下载是完整读取的，超时会报错而不是保存半张图，所以模糊基本都来自缩略图地址</li>
         </ul>
 
@@ -785,18 +789,12 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   value={rule.selector}
                   onChange={(e) => updateListField(key, "selector", e.target.value)}
                 />
-                <select
-                  value={rule.attr}
+                <input
+                  list="cs-attr-options"
+                  placeholder="属性名，如 src / data-src / onmouseover"
+                  value={rule.attr || ""}
                   onChange={(e) => updateListField(key, "attr", e.target.value)}
-                >
-                  <option value="text">text 文本</option>
-                  <option value="href">href 链接</option>
-                  <option value="src">src 图片</option>
-                  <option value="srcset">srcset（自动取最大图）</option>
-                  <option value="data-src">data-src 懒加载图片</option>
-                  <option value="data-original">data-original 懒加载图片</option>
-                  <option value="title">title 属性</option>
-                </select>
+                />
                 <input
                   placeholder={"如 \\d{4}-\\d{2}-\\d{2}"}
                   value={rule.regex || ""}
@@ -890,18 +888,12 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   value={rule.selector}
                   onChange={(e) => updateDetailField(key, "selector", e.target.value)}
                 />
-                <select
-                  value={rule.attr}
+                <input
+                  list="cs-attr-options"
+                  placeholder="属性名，如 src / data-src / onmouseover"
+                  value={rule.attr || ""}
                   onChange={(e) => updateDetailField(key, "attr", e.target.value)}
-                >
-                  <option value="text">text 文本</option>
-                  <option value="href">href 链接</option>
-                  <option value="src">src 图片</option>
-                  <option value="srcset">srcset（自动取最大图）</option>
-                  <option value="data-src">data-src 懒加载图片</option>
-                  <option value="data-original">data-original 懒加载图片</option>
-                  <option value="title">title 属性</option>
-                </select>
+                />
                 <input
                   placeholder={"如 \\d{4}-\\d{2}-\\d{2}"}
                   value={rule.regex || ""}
@@ -1279,6 +1271,18 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
           )}
         </>
       )}
+
+      <datalist id="cs-attr-options">
+        <option value="text" />
+        <option value="href" />
+        <option value="src" />
+        <option value="srcset" />
+        <option value="data-src" />
+        <option value="data-original" />
+        <option value="title" />
+        <option value="onmouseover" />
+        <option value="onclick" />
+      </datalist>
 
       {step === 0 && (
         <>
