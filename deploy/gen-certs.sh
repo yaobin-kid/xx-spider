@@ -22,6 +22,7 @@
 #   deploy/certs/server/server.crt  服务器证书 —— nginx ssl_certificate 用这个
 #   deploy/certs/server/server.ext  本次签发的扩展配置（含 SAN），续期时会覆盖
 #
+
 # 注意:
 #   1. 根私钥 rootCA.key 不要提交仓库、不要发给任何人；产物目录已在 .gitignore 中。
 #   2. 叶子证书续期不需要重装设备上的根证书；只有重建根 CA 才需要所有设备重装。
