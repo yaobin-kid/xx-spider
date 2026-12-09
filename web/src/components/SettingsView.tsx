@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   changePassword,
   createCustomSource,
+  clearCustomSourceMovies,
   deleteCustomSource,
   getNetworkSettings,
   getSavedToken,
@@ -90,6 +91,7 @@ export function SettingsView({ onToast }: Props) {
   const [editingSource, setEditingSource] = useState<CustomSource | null>(null);
   const [wizardKey, setWizardKey] = useState(0);
   const [collectingId, setCollectingId] = useState<string | null>(null);
+  const [clearingId, setClearingId] = useState<string | null>(null);
   const [collectResult, setCollectResult] = useState<{
     name: string;
     message: string;
@@ -253,6 +255,24 @@ export function SettingsView({ onToast }: Props) {
       onToast("采集源已删除");
     } catch (e) {
       onToast(e instanceof Error ? e.message : "删除失败");
+    }
+  };
+
+  const handleClearCustomMovies = async (source: CustomSource) => {
+    if (
+      !window.confirm(
+        `确定清空采集源“${source.name}”已入库的全部影片吗？封面、详情和剧照文件会一起删除，操作不可恢复。`,
+      )
+    )
+      return;
+    setClearingId(source.id);
+    try {
+      const res = await clearCustomSourceMovies(source.id);
+      onToast(res.deleted > 0 ? `已清空 ${res.deleted} 部影片，可重新采集` : "该采集源暂无已入库影片");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "清空失败");
+    } finally {
+      setClearingId(null);
     }
   };
 
@@ -541,6 +561,13 @@ export function SettingsView({ onToast }: Props) {
                       onClick={() => handleToggleCustom(source)}
                     >
                       {source.enabled ? "禁用" : "启用"}
+                    </button>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={clearingId === source.id || collectingId === source.id}
+                      onClick={() => handleClearCustomMovies(source)}
+                    >
+                      {clearingId === source.id ? "清理中..." : "清空数据"}
                     </button>
                     <button className="btn btn-danger btn-sm" onClick={() => handleDeleteCustom(source)}>
                       删除

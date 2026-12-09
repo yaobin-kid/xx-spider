@@ -908,3 +908,26 @@ class MovieService:
         ]:
             self.storage.delete_file(rel_path)
         return True
+
+    async def delete_movies_by_source(self, source_id: str) -> int:
+        """Delete every movie of one source (and its local files)."""
+        with self.db.session() as conn:
+            rows = conn.execute(
+                "SELECT id, cover_local_path, detail_local_path FROM movies WHERE source_id = ?",
+                (source_id,),
+            ).fetchall()
+            if not rows:
+                return 0
+            image_rows = conn.execute(
+                "SELECT mi.local_path FROM movie_images mi "
+                "JOIN movies m ON m.id = mi.movie_id WHERE m.source_id = ?",
+                (source_id,),
+            ).fetchall()
+            conn.execute("DELETE FROM movies WHERE source_id = ?", (source_id,))
+        for rel_path in [
+            *[r["cover_local_path"] for r in rows],
+            *[r["detail_local_path"] for r in rows],
+            *[r["local_path"] for r in image_rows],
+        ]:
+            self.storage.delete_file(rel_path)
+        return len(rows)

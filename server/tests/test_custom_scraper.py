@@ -344,6 +344,41 @@ def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestCli
     assert listing["total"] == 0
 
 
+def test_clear_custom_source_movies(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "待清空源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    source_id = created.json()["id"]
+
+    payload = {
+        "sourceId": source_id,
+        "action": "list",
+        "page": 1,
+        "pages": 1,
+        "skipExisting": True,
+        "fetchDetails": True,
+    }
+    run = test_client.post("/api/scrape/run", json=payload, headers=headers)
+    assert run.status_code == 200
+    query = f"/api/movies?sourceId={source_id}"
+    assert test_client.get(query, headers=headers).json()["total"] == 1
+
+    cleared = test_client.delete(f"/api/custom-sources/{source_id}/movies", headers=headers)
+    assert cleared.status_code == 200
+    assert cleared.json()["deleted"] == 1
+    assert test_client.get(query, headers=headers).json()["total"] == 0
+
+    # 清空后可以重新采集入库
+    again = test_client.post("/api/scrape/run", json=payload, headers=headers)
+    assert again.status_code == 200
+    assert again.json()["savedCount"] == 1
+
+
 def test_srcset_and_lazy_image_pick_best_url() -> None:
     assert (
         _pick_largest_srcset("t.jpg 320w, m.jpg 640w, l.jpg 1280w")

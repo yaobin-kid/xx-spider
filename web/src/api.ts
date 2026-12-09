@@ -272,6 +272,14 @@ export function deleteCustomSource(sourceId: string): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/api/custom-sources/${sourceId}`, { method: "DELETE" });
 }
 
+export function clearCustomSourceMovies(
+  sourceId: string,
+): Promise<{ ok: boolean; deleted: number }> {
+  return request<{ ok: boolean; deleted: number }>(`/api/custom-sources/${sourceId}/movies`, {
+    method: "DELETE",
+  });
+}
+
 export function fetchCustomHtml(
   url: string,
   definition?: CustomDefinition

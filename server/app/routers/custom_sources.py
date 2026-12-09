@@ -75,6 +75,18 @@ def delete_custom_source(
     return {"ok": True}
 
 
+@router.delete("/custom-sources/{source_id}/movies")
+async def clear_custom_source_movies(
+    source_id: str,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    deleted = await container.movies.delete_movies_by_source(source_id)
+    return {"ok": True, "deleted": deleted}
+
+
 @router.post("/custom-sources/fetch-html")
 async def fetch_html(
     payload: CustomFetchHtmlRequest,
