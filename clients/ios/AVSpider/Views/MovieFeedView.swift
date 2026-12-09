@@ -463,7 +463,7 @@ struct MovieFeedView: View {
                             }
                         }
                     }
-                    .refreshable { await reload(reset: true, forceRefresh: true) }
+                    .refreshable { await reload(forceRefresh: true) }
                 }
 
                 if let toastMessage {
@@ -482,9 +482,9 @@ struct MovieFeedView: View {
             .navigationTitle("AVSpider (\(totalMovies))")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $keyword, prompt: "搜索片名 / 番号 / 演员 / 标签")
-            .onSubmit(of: .search) { Task { await reload(reset: true) } }
-            .onChange(of: selectedSource) { _ in Task { await reload(reset: true) } }
-            .onChange(of: viewedFilter) { _ in Task { await reload(reset: true) } }
+            .onSubmit(of: .search) { Task { await reload() } }
+            .onChange(of: selectedSource) { _ in Task { await reload() } }
+            .onChange(of: viewedFilter) { _ in Task { await reload() } }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -511,17 +511,18 @@ struct MovieFeedView: View {
             }
             .navigationDestination(for: Int.self) { movieId in
                 MovieDetailView(movieId: movieId, onUpdated: {
-                    Task { await reload(reset: true, forceRefresh: true) }
+                    // 详情页会异步标记“已看”，返回列表时只刷新已加载的页，不要重置分页
+                    Task { await refreshLoadedPages() }
                 })
             }
             .sheet(item: $pickerMovie) { movie in
                 MagnetPickerSheet(movie: movie) { task in
                     showToast("\(statusDisplayName(task.status)): \(task.message)")
-                    Task { await reload(reset: true, forceRefresh: true) }
+                    Task { await reload(forceRefresh: true) }
                 }
                 .environmentObject(api)
             }
-            .task { await reload(reset: true) }
+            .task { await reload() }
         }
     }
 
@@ -547,9 +548,9 @@ struct MovieFeedView: View {
         }
     }
 
-    private func reload(reset: Bool, forceRefresh: Bool = false) async {
+    private func reload(forceRefresh: Bool = false) async {
         loading = true
-        if reset { currentPage = 1 }
+        defer { loading = false }
         do {
             if sources.isEmpty {
                 sources = try await api.fetchSources(forceRefresh: forceRefresh)
@@ -558,25 +559,77 @@ struct MovieFeedView: View {
                 sourceId: selectedSource,
                 keyword: keyword,
                 viewed: viewedFilter,
-                page: currentPage,
+                page: 1,
                 forceRefresh: forceRefresh
             )
-            if reset {
-                movies = res.items
-            } else {
-                movies.append(contentsOf: res.items)
-            }
+            movies = res.items
+            currentPage = 1
             totalMovies = res.total
         } catch {
             showToast(error.localizedDescription)
         }
-        loading = false
+    }
+
+    /// 详情页往返后刷新已加载的全部页，保持分页进度。
+    /// 之前这里直接 reload 会重置回第一页，导致“加载更多”成功但列表只剩一页。
+    private func refreshLoadedPages() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+
+        let pageCount = max(currentPage, 1)
+        var collected: [MovieSummary] = []
+        var fetchedPages = 1
+        do {
+            if sources.isEmpty {
+                sources = try await api.fetchSources(forceRefresh: true)
+            }
+            for page in 1...pageCount {
+                let res = try await api.fetchMovies(
+                    sourceId: selectedSource,
+                    keyword: keyword,
+                    viewed: viewedFilter,
+                    page: page,
+                    forceRefresh: true
+                )
+                collected.append(contentsOf: res.items)
+                totalMovies = res.total
+                fetchedPages = page
+                if res.items.isEmpty || collected.count >= res.total { break }
+            }
+            var seen = Set<Int>()
+            movies = collected.filter { seen.insert($0.id).inserted }
+            currentPage = max(fetchedPages, 1)
+        } catch {
+            showToast(error.localizedDescription)
+        }
     }
 
     private func loadMore() async {
         guard !loading else { return }
-        currentPage += 1
-        await reload(reset: false, forceRefresh: true)
+        loading = true
+        defer { loading = false }
+
+        let nextPage = currentPage + 1
+        do {
+            if sources.isEmpty {
+                sources = try await api.fetchSources(forceRefresh: true)
+            }
+            let res = try await api.fetchMovies(
+                sourceId: selectedSource,
+                keyword: keyword,
+                viewed: viewedFilter,
+                page: nextPage,
+                forceRefresh: true
+            )
+            // 数据在两次请求之间可能被采集/查看改变，按 id 去重，避免重复插入导致列表不刷新
+            let existing = Set(movies.map(\.id))
+            movies.append(contentsOf: res.items.filter { !existing.contains($0.id) })
+            currentPage = nextPage
+            totalMovies = res.total
+        } catch {
+            showToast(error.localizedDescription)
+        }
     }
 
     private func quickDownload(movieId: Int) async {
@@ -585,7 +638,7 @@ struct MovieFeedView: View {
             let task = try await api.pushDownload(movieId: movieId)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             showToast("\(statusDisplayName(task.status)): \(task.message)")
-            await reload(reset: true, forceRefresh: true)
+            await reload(forceRefresh: true)
         } catch {
             showToast(error.localizedDescription)
         }
@@ -602,7 +655,7 @@ struct MovieFeedView: View {
             let extra = failed > 0 ? "，\(failed) 部详情抓取失败" : ""
             let magnetNote = noMagnet > 0 ? "，\(noMagnet) 部无磁力未入库" : ""
             showToast("采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部\(magnetNote)\(extra)")
-            await reload(reset: true, forceRefresh: true)
+            await reload(forceRefresh: true)
         } catch {
             showToast(error.localizedDescription)
         }

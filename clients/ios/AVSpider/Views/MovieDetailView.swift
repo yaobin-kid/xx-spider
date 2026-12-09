@@ -72,6 +72,8 @@ struct ZoomableCoverView: View {
             let fitted = fittedSize(in: geo.size)
             ZStack {
                 Color.black.ignoresSafeArea()
+                    // 点击图片以外的黑色区域直接关闭
+                    .onTapGesture { dismiss() }
 
                 Image(uiImage: image)
                     .resizable()
@@ -143,15 +145,34 @@ struct ZoomableCoverView: View {
     private func dragGesture(in container: CGSize, fitted: CGSize) -> some Gesture {
         DragGesture()
             .onChanged { value in
-                guard scale > 1.02 else { return }
-                let proposed = CGSize(
-                    width: baseOffset.width + value.translation.width,
-                    height: baseOffset.height + value.translation.height
-                )
-                offset = clamp(proposed, in: container, fitted: fitted)
+                if scale > 1.02 {
+                    let proposed = CGSize(
+                        width: baseOffset.width + value.translation.width,
+                        height: baseOffset.height + value.translation.height
+                    )
+                    offset = clamp(proposed, in: container, fitted: fitted)
+                } else {
+                    // 未放大时，向下拖动用于关闭大图（只允许向下）
+                    offset = CGSize(
+                        width: value.translation.width * 0.2,
+                        height: max(value.translation.height, 0)
+                    )
+                }
             }
-            .onEnded { _ in
-                baseOffset = offset
+            .onEnded { value in
+                if scale > 1.02 {
+                    baseOffset = offset
+                    return
+                }
+                let draggedDown = value.translation.height > 120
+                    && abs(value.translation.height) > abs(value.translation.width)
+                if draggedDown {
+                    dismiss()
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        offset = .zero
+                    }
+                }
             }
     }
 
