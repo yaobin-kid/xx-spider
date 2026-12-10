@@ -14,6 +14,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY server/requirements.txt ./server/requirements.txt
 RUN pip install --no-cache-dir -r server/requirements.txt
 
+# Playwright 的 node 驱动自身依赖 libatomic1；slim 镜像默认没有，
+# 不先装的话连 `playwright install --with-deps` 都无法启动（exit 127）
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1
+
 # 内置 Playwright + Chromium，镜像开箱即可用于 JS 渲染（无需手动装系统依赖）
 RUN playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
