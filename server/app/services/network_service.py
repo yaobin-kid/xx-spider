@@ -186,13 +186,16 @@ class NetworkService:
         *,
         source_id: str | None = None,
         referer: str = "",
+        timeout_ms: int | None = None,
+        retries: int | None = None,
     ) -> tuple[bytes, str | None]:
         """Download binary asset (e.g. cover image) using configured proxy & CF cookies."""
         raw = self.get_raw_settings()
         proxy_url = self.resolve_proxy_for_source(source_id)
         cf = raw.get("cfBypass") or {}
-        timeout_sec = max(int(raw.get("timeoutMs", 20000)) / 1000.0, 5.0)
-        retries = max(int(cf.get("retries", 2)), 1)
+        effective_timeout = timeout_ms or int(raw.get("timeoutMs", 20000))
+        timeout_sec = max(effective_timeout / 1000.0, 3.0)
+        retries = max(int(retries if retries is not None else cf.get("retries", 2)), 1)
 
         headers: dict[str, str] = {}
         if cf.get("userAgent"):

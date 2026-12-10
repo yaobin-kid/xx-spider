@@ -346,6 +346,22 @@ def test_magnet_multiple_rules_merge(test_client: TestClient) -> None:
     assert any("5F8E8E4B" in uri for uri in uris)
 
 
+def test_cover_octet_stream_normalized(test_client: TestClient) -> None:
+    """图床返回 application/octet-stream 时，应按字节特征识别为图片。"""
+    storage = test_client.app.state.container.storage
+    rel = storage.save_cover_bytes(
+        source_id="custom_test",
+        external_id="ABC-001",
+        data=b"\xff\xd8\xff\xe0fake-jpeg",
+        content_type="application/octet-stream",
+        cover_url="https://img.local/cover/no-ext",
+    )
+    assert rel.endswith(".jpg")
+    data, ctype = storage.read_cover(rel)
+    assert data.startswith(b"\xff\xd8\xff")
+    assert ctype == "image/jpeg"
+
+
 def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestClient) -> None:
     headers = _login_headers(test_client)
     _install_fake_fetch(test_client)

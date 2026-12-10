@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urljoin
@@ -23,13 +24,19 @@ from ..models import (
 from .custom_scraper_service import CustomScraperService
 from .network_service import NetworkService
 from .plugin_manager import PluginError, PluginManager
-from .storage_service import StorageService
+from .storage_service import StorageService, sniff_image_mime
 
 logger = logging.getLogger(__name__)
 
 BTIH_RE = re.compile(r"xt=urn:btih:([A-Za-z0-9]{32,40})", re.IGNORECASE)
 # 新增数据标识窗口：入库 7 天内视为 NEW
 NEW_WINDOW = timedelta(days=7)
+
+# 封面按需拉取的控制：短超时、少重试、限制并发，并对失败做短期缓存，
+# 避免大量失效封面把连接和事件循环拖住（表现为其它接口卡顿、刷屏 502）。
+COVER_TIMEOUT_MS = 8000
+COVER_FAIL_TTL = 600.0
+COVER_CONCURRENCY = 6
 
 
 def _is_recent(created_at: str, window: timedelta = NEW_WINDOW) -> bool:
@@ -86,6 +93,8 @@ class MovieService:
         self.plugins = plugins
         self.custom = custom
         self._scraping = False
+        self._cover_sem = asyncio.Semaphore(COVER_CONCURRENCY)
+        self._cover_fail: dict[int, float] = {}
 
     def _row_to_summary(
         self,
@@ -499,12 +508,16 @@ class MovieService:
                 )
                 if not raw_bytes:
                     continue
+                mime = sniff_image_mime(raw_bytes) or str(ctype or "")
+                if not mime.startswith("image/"):
+                    logger.warning("详情图不是图片，跳过 url=%s content-type=%s", url, ctype)
+                    continue
                 rel_path = self.storage.save_gallery_bytes(
                     source_id=source_id,
                     external_id=external_id,
                     index=len(rows),
                     data=raw_bytes,
-                    content_type=ctype,
+                    content_type=mime,
                     image_url=url,
                 )
                 rows.append(
@@ -513,7 +526,7 @@ class MovieService:
                         len(rows),
                         rel_path,
                         url,
-                        ctype or "image/jpeg",
+                        mime,
                         utc_now_iso(),
                     )
                 )
@@ -543,7 +556,8 @@ class MovieService:
         cached = self.storage.read_cover(row["local_path"])
         if not cached:
             return None
-        return cached[0], str(row["content_type"] or cached[1] or "image/jpeg")
+        stored = str(row["content_type"] or "")
+        return cached[0], (stored if stored.startswith("image/") else cached[1])
 
     async def _download_and_save_cover(
         self,
@@ -563,7 +577,16 @@ class MovieService:
                 cover_url,
                 source_id=source_id,
                 referer=cover_referer,
+                timeout_ms=COVER_TIMEOUT_MS,
+                retries=1,
             )
+        if not raw_bytes:
+            raise RuntimeError("封面内容为空")
+        # 不少图床返回 application/octet-stream，按字节特征校正真实类型
+        mime = sniff_image_mime(raw_bytes) or str(ctype or "")
+        if not mime.startswith("image/"):
+            raise RuntimeError(f"封面返回的不是图片（content-type={ctype or '未知'}）")
+        ctype = mime
         rel_path = self.storage.save_cover_bytes(
             source_id=source_id,
             external_id=external_id,
@@ -591,13 +614,25 @@ class MovieService:
             return cached
         if not row["cover_url"]:
             return None
-        return await self._download_and_save_cover(
-            movie_id=int(row["id"]),
-            source_id=row["source_id"],
-            external_id=row["external_id"],
-            cover_url=row["cover_url"],
-            cover_referer=row["cover_referer"],
-        )
+        # 失败短期缓存：短时间内重复请求直接返回 404，不再重复外网拉取
+        failed_at = self._cover_fail.get(movie_id)
+        if failed_at is not None and time.monotonic() - failed_at < COVER_FAIL_TTL:
+            return None
+        try:
+            async with self._cover_sem:
+                result = await self._download_and_save_cover(
+                    movie_id=int(row["id"]),
+                    source_id=row["source_id"],
+                    external_id=row["external_id"],
+                    cover_url=row["cover_url"],
+                    cover_referer=row["cover_referer"],
+                )
+        except Exception as exc:  # noqa: BLE001 - 单张封面失败不应影响其它接口
+            logger.warning("封面拉取失败 movie=%s url=%s: %s", movie_id, row["cover_url"], exc)
+            self._cover_fail[movie_id] = time.monotonic()
+            return None
+        self._cover_fail.pop(movie_id, None)
+        return result
 
     async def get_or_fetch_detail_page(self, movie_id: int) -> str | None:
         with self.db.session() as conn:
