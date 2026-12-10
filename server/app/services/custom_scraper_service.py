@@ -526,8 +526,8 @@ class CustomScraperService:
         solver_url: str,
         proxy_url: str,
         timeout_ms: int,
-    ) -> tuple[str, dict[str, str], str]:
-        """调用可用的渲染引擎打开页面，返回 (HTML, cookies, UA)。"""
+    ) -> tuple[str, dict[str, str], str, str]:
+        """调用可用的渲染引擎打开页面，返回 (HTML, cookies, UA, 引擎名)。"""
         errors: list[str] = []
         for name in self._render_engine_order(net, solver_url):
             try:
@@ -538,7 +538,7 @@ class CustomScraperService:
                     if not page.html.strip():
                         raise RuntimeError("返回了空页面")
                     logger.info("Playwright 渲染成功: %s", url)
-                    return page.html, page.cookies, page.user_agent
+                    return page.html, page.cookies, page.user_agent, name
                 if not solver_url:
                     raise RuntimeError("未配置求解地址（设置 → 网络）")
                 html, cookies, ua = await self.network.solve_with_flaresolverr(
@@ -547,7 +547,7 @@ class CustomScraperService:
                 if not html.strip():
                     raise RuntimeError("返回了空页面")
                 logger.info("FlareSolverr 渲染成功: %s", url)
-                return html, cookies, ua
+                return html, cookies, ua, name
             except Exception as exc:  # noqa: BLE001 - 逐个引擎尝试并汇总错误
                 errors.append(f"{name}: {exc}")
         if not errors:
@@ -569,6 +569,7 @@ class CustomScraperService:
         extra_headers: dict[str, str] | None = None,
         delay_ms: int | None = None,
         with_meta: bool = False,
+        meta_out: dict[str, Any] | None = None,
     ) -> str | tuple[str, int, str, str]:
         net = definition.network
         headers = self._build_headers(definition, referer)
@@ -594,7 +595,7 @@ class CustomScraperService:
         # 引擎按 net.renderEngine 选择，auto 模式会在 Playwright / FlareSolverr 之间自动回退。
         if net.forceRender and method.upper() == "GET":
             try:
-                solved_html, solved_cookies, solved_ua = await self._render_page(
+                solved_html, solved_cookies, solved_ua, engine = await self._render_page(
                     url,
                     net=net,
                     solver_url=solver_url,
@@ -609,6 +610,8 @@ class CustomScraperService:
                 cookies.update(solved_cookies)
                 if solved_ua:
                     headers["User-Agent"] = solved_ua
+                if meta_out is not None:
+                    meta_out["engine"] = engine
                 if with_meta:
                     return solved_html, 200, "text/html; charset=utf-8", url
                 return solved_html
@@ -654,7 +657,7 @@ class CustomScraperService:
                         marker in text.lower() for marker in CF_MARKERS
                     ):
                         if net.useFlareSolverr and (solver_url or playwright_available()):
-                            solved_html, solved_cookies, solved_ua = await self._render_page(
+                            solved_html, solved_cookies, solved_ua, engine = await self._render_page(
                                 url,
                                 net=net,
                                 solver_url=solver_url,
@@ -664,6 +667,8 @@ class CustomScraperService:
                             cookies.update(solved_cookies)
                             if solved_ua:
                                 headers["User-Agent"] = solved_ua
+                            if meta_out is not None:
+                                meta_out["engine"] = engine
                             solved_html = _inline_decoded_html(solved_html)
                             if with_meta:
                                 return solved_html, 200, "text/html", url
@@ -1069,11 +1074,21 @@ class CustomScraperService:
         if not url.strip():
             return {"ok": False, "message": "请输入要抓取的 URL", "html": ""}
         defn = definition or CustomSourceDefinition()
+        meta: dict[str, Any] = {}
         try:
-            html = await self._fetch_text(url.strip(), source_key="__wizard__", definition=defn)
-            return {"ok": True, "message": f"抓取成功，共 {len(html)} 字符", "html": html}
+            html = await self._fetch_text(
+                url.strip(), source_key="__wizard__", definition=defn, meta_out=meta
+            )
+            engine = str(meta.get("engine") or "")
+            suffix = f"（{engine} 渲染）" if engine else ""
+            return {
+                "ok": True,
+                "message": f"抓取成功，共 {len(html)} 字符{suffix}",
+                "html": html,
+                "engine": engine,
+            }
         except Exception as exc:  # noqa: BLE001 - surfaced to wizard
-            return {"ok": False, "message": f"抓取失败: {exc}", "html": ""}
+            return {"ok": False, "message": f"抓取失败: {exc}", "html": "", "engine": ""}
 
     async def test_list(
         self,
