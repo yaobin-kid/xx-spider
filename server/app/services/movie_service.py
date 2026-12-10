@@ -41,7 +41,9 @@ def _is_recent(created_at: str, window: timedelta = NEW_WINDOW) -> bool:
         return False
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - created <= window
+    delta = datetime.now(timezone.utc) - created
+    # 未来时间说明数据来自时钟不准的环境（或导入时区错乱），不应标记为 NEW
+    return timedelta(0) <= delta <= window
 
 
 def extract_info_hash(magnet_uri: str) -> str:

@@ -58,6 +58,9 @@ struct FlowLayout: Layout {
 /// 全屏封面查看器：支持双指缩放、拖动查看细节、双击还原/放大。
 struct ZoomableCoverView: View {
     let image: UIImage
+    /// 左右滑动回调（未放大时生效），用于全屏查看时切换上一张/下一张
+    var onSwipeLeft: (() -> Void)? = nil
+    var onSwipeRight: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var scale: CGFloat = 1
@@ -164,8 +167,21 @@ struct ZoomableCoverView: View {
                     baseOffset = offset
                     return
                 }
-                let draggedDown = value.translation.height > 120
-                    && abs(value.translation.height) > abs(value.translation.width)
+                let dx = value.translation.width
+                let dy = value.translation.height
+                // 未放大时：左右滑动切换剧照，向下拖动关闭
+                if abs(dx) > abs(dy), abs(dx) > 60 {
+                    if dx < 0 {
+                        onSwipeLeft?()
+                    } else {
+                        onSwipeRight?()
+                    }
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        offset = .zero
+                    }
+                    return
+                }
+                let draggedDown = dy > 120 && abs(dy) > abs(dx)
                 if draggedDown {
                     dismiss()
                 } else {
@@ -244,41 +260,68 @@ enum DetailImageViewerTarget: Identifiable, Equatable {
 }
 
 /// 全屏大图查看器：先展示已缓存的图片，未命中时自行加载并显示进度。
+/// 从剧照进入时支持左右滑动切换，第一张/最后一张自动停住。
 private struct DetailImageViewerScreen: View {
     @EnvironmentObject var api: APIClient
     @Environment(\.dismiss) private var dismiss
     let movieId: Int
     let target: DetailImageViewerTarget
+    let galleryCount: Int
     let initialImage: UIImage?
 
-    @State private var image: UIImage?
+    @State private var index: Int
+    @State private var images: [Int: UIImage] = [:]
     @State private var failed = false
 
+    private let coverKey = -1
+
+    init(movieId: Int, target: DetailImageViewerTarget, galleryCount: Int, initialImage: UIImage?) {
+        self.movieId = movieId
+        self.target = target
+        self.galleryCount = galleryCount
+        self.initialImage = initialImage
+        if case .gallery(let start) = target {
+            _index = State(initialValue: start)
+        } else {
+            _index = State(initialValue: 0)
+        }
+    }
+
+    private var isGallery: Bool {
+        if case .gallery = target { return true }
+        return false
+    }
+
+    private var currentImage: UIImage? {
+        images[isGallery ? index : coverKey]
+    }
+
     var body: some View {
-        Group {
-            if let image {
-                ZoomableCoverView(image: image)
-            } else {
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    if failed {
-                        VStack(spacing: 10) {
-                            Image(systemName: "photo.badge.exclamationmark")
-                                .font(.largeTitle)
-                            Text("图片加载失败")
-                                .font(.footnote)
-                        }
-                        .foregroundStyle(.white.opacity(0.8))
-                    } else {
-                        ProgressView("正在加载大图...")
-                            .tint(.white)
-                            .foregroundStyle(.white)
-                    }
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let image = currentImage {
+                ZoomableCoverView(
+                    image: image,
+                    onSwipeLeft: isGallery ? { move(by: 1) } : nil,
+                    onSwipeRight: isGallery ? { move(by: -1) } : nil
+                )
+                .id(isGallery ? index : coverKey)
+            } else if failed {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo.badge.exclamationmark")
+                        .font(.largeTitle)
+                    Text("图片加载失败")
+                        .font(.footnote)
                 }
+                .foregroundStyle(.white.opacity(0.8))
+            } else {
+                ProgressView("正在加载大图...")
+                    .tint(.white)
+                    .foregroundStyle(.white)
             }
         }
         .overlay(alignment: .topTrailing) {
-            if image == nil {
+            if currentImage == nil {
                 Button {
                     dismiss()
                 } label: {
@@ -289,31 +332,66 @@ private struct DetailImageViewerScreen: View {
                 }
             }
         }
-        .task(id: target.id) { await load() }
+        .overlay(alignment: .top) {
+            if isGallery, galleryCount > 1 {
+                Text("\(index + 1) / \(galleryCount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.35), in: Capsule())
+                    .padding(.top, 12)
+            }
+        }
+        .task(id: loadKey) { await load() }
+    }
+
+    private var loadKey: String {
+        isGallery ? "gallery-\(index)" : "cover"
+    }
+
+    private func move(by delta: Int) {
+        guard isGallery else { return }
+        let next = index + delta
+        guard next >= 0, next < galleryCount else { return }
+        failed = false
+        withAnimation(.easeInOut(duration: 0.18)) {
+            index = next
+        }
     }
 
     private func load() async {
-        if let initialImage {
-            image = initialImage
+        let key = isGallery ? index : coverKey
+        if images[key] != nil { return }
+        if isGallery, index == currentStartIndex, let initialImage {
+            images[key] = initialImage
             return
         }
-        switch target {
-        case .cover:
-            if let cached = CoverImageCache.shared.image(for: movieId) {
-                image = cached
-                return
-            }
-            image = try? await api.fetchCoverImage(movieId: movieId)
-        case .gallery(let index):
-            if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
-                image = cached
-                return
-            }
-            image = try? await api.fetchMovieImage(movieId: movieId, index: index)
+        if !isGallery, let initialImage {
+            images[key] = initialImage
+            return
         }
-        if image == nil {
+        if isGallery {
+            if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
+                images[key] = cached
+            } else if let fetched = try? await api.fetchMovieImage(movieId: movieId, index: index) {
+                images[key] = fetched
+            }
+        } else {
+            if let cached = CoverImageCache.shared.image(for: movieId) {
+                images[key] = cached
+            } else {
+                images[key] = try? await api.fetchCoverImage(movieId: movieId)
+            }
+        }
+        if images[key] == nil {
             failed = true
         }
+    }
+
+    private var currentStartIndex: Int? {
+        if case .gallery(let start) = target { return start }
+        return nil
     }
 }
 
@@ -429,6 +507,7 @@ struct MovieDetailView: View {
             DetailImageViewerScreen(
                 movieId: movieId,
                 target: target,
+                galleryCount: detail?.imageCount ?? 0,
                 initialImage: initialImage(for: target)
             )
         }
@@ -574,7 +653,23 @@ struct MovieDetailView: View {
             infoCell(label: "时长", value: detail.duration.isEmpty ? "-" : detail.duration)
             infoCell(label: "片商", value: detail.studio.isEmpty ? "-" : detail.studio)
             infoCell(label: "数据来源", value: sourceName.isEmpty ? detail.sourceId : sourceName)
+            infoCell(label: "入库时间", value: formattedDateTime(detail.createdAt))
         }
+    }
+
+    private func formattedDateTime(_ iso: String?) -> String {
+        guard let iso, !iso.isEmpty else { return "-" }
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let date = withFraction.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+        guard let date else {
+            return String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
+        }
+        let out = DateFormatter()
+        out.locale = Locale(identifier: "zh_CN")
+        out.timeZone = .current
+        out.dateFormat = "yyyy-MM-dd HH:mm"
+        return out.string(from: date)
     }
 
     private func infoCell(label: String, value: String) -> some View {

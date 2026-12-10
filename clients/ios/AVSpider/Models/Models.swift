@@ -90,6 +90,7 @@ struct MovieDetail: Codable {
     let magnets: [MagnetItem]
     let imageCount: Int?
     let isNew: Bool?
+    let createdAt: String?
 }
 
 struct DownloadTask: Codable, Identifiable {
