@@ -150,6 +150,7 @@ export interface FieldRule {
   group?: number;
   url?: boolean | null;
   default?: string;
+  decode?: "" | "base64";
 }
 
 export interface MagnetVar {
@@ -174,6 +175,9 @@ export interface MagnetConfig {
   vars: MagnetVar[];
   itemSelector: string;
   magnetSelector: string;
+  magnetAttr?: string;
+  magnetRegex?: string;
+  magnetDecode?: "" | "base64";
   nameSelector: string;
   sizeSelector: string;
   dateSelector: string;

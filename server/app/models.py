@@ -213,6 +213,8 @@ class FieldRule(BaseModel):
     group: int = 1
     # None 表示自动：href/src 视为相对 URL 自动拼接，text 不拼接
     url: bool | None = None
+    # 提取后再解码：base64（部分站点把地址编码后放进属性里）
+    decode: Literal["", "base64"] = ""
     default: str = ""
 
 
@@ -254,6 +256,12 @@ class MagnetConfig(BaseModel):
     vars: list[MagnetVar] = Field(default_factory=list)
     itemSelector: str = ""
     magnetSelector: str = "a[href^='magnet:']"
+    # 从元素的哪个属性取值（磁力常藏在 onclick / data-* 里）
+    magnetAttr: str = "href"
+    # 取值后再用正则截取（如 copyToClipboard\('([^']+)'\)）
+    magnetRegex: str = ""
+    # 正则截取后再解码：base64
+    magnetDecode: Literal["", "base64"] = ""
     nameSelector: str = ""
     sizeSelector: str = ""
     dateSelector: str = ""

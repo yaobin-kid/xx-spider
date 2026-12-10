@@ -102,6 +102,9 @@ function defaultDefinition(): CustomDefinition {
         vars: [],
         itemSelector: "",
         magnetSelector: "a[href^='magnet:']",
+        magnetAttr: "href",
+        magnetRegex: "",
+        magnetDecode: "",
         nameSelector: "",
         sizeSelector: "",
         dateSelector: "",
@@ -868,6 +871,18 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   value={rule.group ?? 1}
                   onChange={(e) => updateListField(key, "group", Number(e.target.value) || 0)}
                 />
+                <label
+                  title="属性值是 base64 编码时勾选，提取后自动解码"
+                  style={{ fontSize: 11, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}
+                >
+                  <input
+                    type="checkbox"
+                    style={{ width: "auto" }}
+                    checked={rule.decode === "base64"}
+                    onChange={(e) => updateListField(key, "decode", e.target.checked ? "base64" : "")}
+                  />
+                  B64
+                </label>
               </div>
             );
           })}
@@ -970,6 +985,18 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   />
                   多条
                 </label>
+                <label
+                  title="属性值是 base64 编码时勾选，提取后自动解码"
+                  style={{ fontSize: 11, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}
+                >
+                  <input
+                    type="checkbox"
+                    style={{ width: "auto" }}
+                    checked={rule.decode === "base64"}
+                    onChange={(e) => updateDetailField(key, "decode", e.target.checked ? "base64" : "")}
+                  />
+                  B64
+                </label>
               </div>
             );
           })}
@@ -1024,6 +1051,11 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               <li>
                 <b>JSON 数据</b>：接口直接返回 JSON，用字段路径取磁力（如{" "}
                 <code>data.list[0].magnet</code>）。
+              </li>
+              <li>
+                <b>磁力被编码或藏在属性里</b>：选择器选到元素后，把「取值属性」改成{" "}
+                <code>onclick</code> / <code>data-*</code>，用「正则截取」取出值；若值是 base64
+                编码的，勾选「Base64 解码」即可还原成磁力链接。
               </li>
             </ul>
 
@@ -1296,6 +1328,33 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                     onChange={(e) => patch((d) => (d.detail.magnets.magnetSelector = e.target.value))}
                   />
                 </div>
+                <div className="field">
+                  <label>取值属性（默认 href）</label>
+                  <input
+                    placeholder="href / onclick / data-clipboard-text"
+                    value={definition.detail.magnets.magnetAttr ?? "href"}
+                    onChange={(e) => patch((d) => (d.detail.magnets.magnetAttr = e.target.value))}
+                  />
+                </div>
+                <div className="field">
+                  <label>正则截取（可选）</label>
+                  <input
+                    placeholder="copyToClipboard\\('([^']+)'\\)"
+                    value={definition.detail.magnets.magnetRegex ?? ""}
+                    onChange={(e) => patch((d) => (d.detail.magnets.magnetRegex = e.target.value))}
+                  />
+                </div>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--text)" }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: "auto" }}
+                    checked={definition.detail.magnets.magnetDecode === "base64"}
+                    onChange={(e) =>
+                      patch((d) => (d.detail.magnets.magnetDecode = e.target.checked ? "base64" : ""))
+                    }
+                  />
+                  提取后再做 Base64 解码（如 onclick="copyToClipboard('...')" 里的编码值）
+                </label>
                 <div className="field">
                   <label>文件名字段选择器（可选）</label>
                   <input

@@ -1088,7 +1088,7 @@ th {
 
 .rule-row {
   display: grid;
-  grid-template-columns: 110px 1fr 88px 56px 56px;
+  grid-template-columns: 110px 1fr 88px 56px 56px 56px;
   gap: 8px;
   align-items: center;
   margin-bottom: 8px;

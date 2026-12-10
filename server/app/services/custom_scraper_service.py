@@ -25,6 +25,7 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime
+from html import unescape as html_unescape
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -157,6 +158,28 @@ def _as_rule(rule: Any) -> FieldRule:
     return FieldRule()
 
 
+def _b64_decode_text(value: str) -> str:
+    """把 base64 编码的文本解码成原文；解码失败时原样返回。"""
+    raw = re.sub(r"\s+", "", value or "")
+    if not raw:
+        return value
+    try:
+        decoded = base64.b64decode(raw + "=" * (-len(raw) % 4), validate=False)
+        return html_unescape(decoded.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - 非法 base64 时保留原值
+        return value
+
+
+def _format_magnet(value: Any, cfg: MagnetConfig) -> str:
+    """按磁力配置做 正则截取 → base64 解码 → HTML 反转义。"""
+    text = str(value or "").strip()
+    if cfg.magnetRegex:
+        text = _apply_regex(text, cfg.magnetRegex, 1)
+    if cfg.magnetDecode == "base64":
+        text = _b64_decode_text(text)
+    return html_unescape(text).strip()
+
+
 def _apply_regex(value: str, pattern: str, group: int) -> str:
     if not pattern:
         return value
@@ -248,6 +271,8 @@ def extract_value(
             raw = el.get(attr) or ""
         raw = str(raw).strip()
         raw = _apply_regex(raw, r.regex, r.group)
+        if getattr(r, "decode", "") == "base64":
+            raw = _b64_decode_text(raw)
         if r.url is True or (r.url is None and attr in URL_ATTRS):
             if raw:
                 raw = urljoin(base_url, raw)
@@ -883,7 +908,7 @@ class CustomScraperService:
             magnets: list[dict[str, Any]] = []
             seen: set[str] = set()
             for link in soup.select(cfg.magnetSelector):
-                uri = str(link.get("href") or "").strip()
+                uri = _format_magnet(link.get(cfg.magnetAttr or "href"), cfg)
                 if not uri.startswith("magnet:") or uri in seen:
                     continue
                 seen.add(uri)
@@ -909,7 +934,7 @@ class CustomScraperService:
                 link = None
             if not link:
                 continue
-            uri = str(link.get("href") or "").strip()
+            uri = _format_magnet(link.get(cfg.magnetAttr or "href"), cfg)
             if not uri.startswith("magnet:") or uri in seen:
                 continue
             if cfg.nameSelector.strip():
@@ -944,7 +969,7 @@ class CustomScraperService:
             if isinstance(entry, str):
                 uri, name, size_text, size_bytes = entry, "", "", 0
             elif isinstance(entry, dict):
-                uri = _to_text(get_json_path(entry, cfg.magnetPath))
+                uri = _format_magnet(get_json_path(entry, cfg.magnetPath), cfg)
                 name = _to_text(get_json_path(entry, cfg.namePath))
                 size_text = _to_text(get_json_path(entry, cfg.sizePath))
                 try:

@@ -286,6 +286,29 @@ def test_magnet_request_returns_raw_response_and_variables(test_client: TestClie
     assert "floor=" in body["sentUrl"]
 
 
+def test_magnet_base64_in_onclick(test_client: TestClient) -> None:
+    """部分站点把磁力 base64 后放进 onclick，需要正则截取 + 解码。"""
+    service = test_client.app.state.container.custom_scraper
+    html = (
+        '<table><tr><td><button class="SkuButton" '
+        "onclick=\"copyToClipboard('bWFnbmV0Oj94dD11cm46YnRpaDo1RjhFOEU0QkY1MEQxNUVG"
+        "NDg2MUY4MzQ0RTJCMDAwQjI3NDFBRkVGJmFtcDtkbj1bamF2bGlzdC5tZV0=')\">"
+        "复制</button></td></tr></table>"
+    )
+    cfg = MagnetConfig(
+        mode="html",
+        magnetSelector="button.SkuButton",
+        magnetAttr="onclick",
+        magnetRegex=r"copyToClipboard\('([^']+)'\)",
+        magnetDecode="base64",
+    )
+    magnets = service.parse_magnet_html(html, cfg, "http://mock.local/detail/1")
+    assert len(magnets) == 1
+    uri = magnets[0]["uri"]
+    assert uri.startswith("magnet:?xt=urn:btih:5F8E8E4BF50D15EF4861F8344E2B000B2741AFEF")
+    assert "&amp;" not in uri
+
+
 def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestClient) -> None:
     headers = _login_headers(test_client)
     _install_fake_fetch(test_client)
