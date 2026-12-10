@@ -235,7 +235,9 @@ class NetworkService:
                     return resp.content, resp.headers.get("content-type")
             except Exception as exc:
                 last_exc = exc
-        raise RuntimeError(f"拉取资源失败 ({url}): {last_exc}")
+        # httpx 的超时异常 str() 往往为空，带上类型名才能看出是连接超时还是读取超时
+        reason = f"{type(last_exc).__name__}: {last_exc}" if last_exc else "未知错误"
+        raise RuntimeError(f"拉取资源失败 ({url}): {reason}")
 
     async def fetch_text(
         self,

@@ -34,7 +34,7 @@ NEW_WINDOW = timedelta(days=7)
 
 # 封面按需拉取的控制：短超时、少重试、限制并发，并对失败做短期缓存，
 # 避免大量失效封面把连接和事件循环拖住（表现为其它接口卡顿、刷屏 502）。
-COVER_TIMEOUT_MS = 8000
+COVER_TIMEOUT_MS = 15000
 COVER_FAIL_TTL = 600.0
 COVER_CONCURRENCY = 6
 
