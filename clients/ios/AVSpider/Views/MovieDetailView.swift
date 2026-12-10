@@ -83,12 +83,13 @@ struct ZoomableCoverView: View {
                     .scaledToFit()
                     .scaleEffect(scale)
                     .offset(offset)
-                    .gesture(magnificationGesture(in: geo.size, fitted: fitted))
-                    .simultaneousGesture(dragGesture(in: geo.size, fitted: fitted))
-                    .onTapGesture(count: 2) { toggleZoom() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+            // 手势挂在整个屏幕上：图片留白处、黑边区域也能滑动翻页
+            .gesture(magnificationGesture(in: geo.size, fitted: fitted))
+            .simultaneousGesture(dragGesture(in: geo.size, fitted: fitted))
+            .onTapGesture(count: 2) { toggleZoom() }
         }
         .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
@@ -155,9 +156,9 @@ struct ZoomableCoverView: View {
                     )
                     offset = clamp(proposed, in: container, fitted: fitted)
                 } else {
-                    // 未放大时，向下拖动用于关闭大图（只允许向下）
+                    // 未放大时：左右完全跟手，向下跟手用于关闭
                     offset = CGSize(
-                        width: value.translation.width * 0.2,
+                        width: value.translation.width,
                         height: max(value.translation.height, 0)
                     )
                 }
@@ -169,11 +170,12 @@ struct ZoomableCoverView: View {
                 }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                // 未放大时：左右滑动切换剧照，向下拖动关闭
-                if abs(dx) > abs(dy), abs(dx) > 60 {
-                    if dx < 0 {
+                let predictedX = value.predictedEndTranslation.width
+                // 未放大时：左右滑动切换剧照（含甩动判定），向下拖动关闭
+                if abs(dx) >= abs(dy) {
+                    if dx < -50 || predictedX < -120 {
                         onSwipeLeft?()
-                    } else {
+                    } else if dx > 50 || predictedX > 120 {
                         onSwipeRight?()
                     }
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
@@ -181,8 +183,8 @@ struct ZoomableCoverView: View {
                     }
                     return
                 }
-                let draggedDown = dy > 120 && abs(dy) > abs(dx)
-                if draggedDown {
+                let draggedDown = dy > 100 || value.predictedEndTranslation.height > 220
+                if draggedDown, dy > 0 {
                     dismiss()
                 } else {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
@@ -271,6 +273,7 @@ private struct DetailImageViewerScreen: View {
 
     @State private var index: Int
     @State private var images: [Int: UIImage] = [:]
+    @State private var lastImage: UIImage?
     @State private var failed = false
 
     private let coverKey = -1
@@ -296,16 +299,25 @@ private struct DetailImageViewerScreen: View {
         images[isGallery ? index : coverKey]
     }
 
+    /// 新一页还在加载时继续显示上一张，避免翻页时闪白
+    private var displayImage: UIImage? {
+        currentImage ?? lastImage
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let image = currentImage {
+            if let image = displayImage {
                 ZoomableCoverView(
                     image: image,
                     onSwipeLeft: isGallery ? { move(by: 1) } : nil,
                     onSwipeRight: isGallery ? { move(by: -1) } : nil
                 )
                 .id(isGallery ? index : coverKey)
+                if currentImage == nil {
+                    ProgressView()
+                        .tint(.white)
+                }
             } else if failed {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.badge.exclamationmark")
@@ -321,7 +333,7 @@ private struct DetailImageViewerScreen: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if currentImage == nil {
+            if displayImage == nil {
                 Button {
                     dismiss()
                 } label: {
@@ -365,13 +377,9 @@ private struct DetailImageViewerScreen: View {
         if images[key] != nil { return }
         if isGallery, index == currentStartIndex, let initialImage {
             images[key] = initialImage
-            return
-        }
-        if !isGallery, let initialImage {
+        } else if !isGallery, let initialImage {
             images[key] = initialImage
-            return
-        }
-        if isGallery {
+        } else if isGallery {
             if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: index) {
                 images[key] = cached
             } else if let fetched = try? await api.fetchMovieImage(movieId: movieId, index: index) {
@@ -384,8 +392,27 @@ private struct DetailImageViewerScreen: View {
                 images[key] = try? await api.fetchCoverImage(movieId: movieId)
             }
         }
-        if images[key] == nil {
+        if let loaded = images[key] {
+            lastImage = loaded
+            prefetchNeighbors()
+        } else {
             failed = true
+        }
+    }
+
+    /// 预取前后各一张，滑动时基本不需要等待
+    private func prefetchNeighbors() {
+        guard isGallery else { return }
+        for delta in [1, -1] {
+            let target = index + delta
+            guard target >= 0, target < galleryCount, images[target] == nil else { continue }
+            Task { @MainActor in
+                if let cached = CoverImageCache.shared.galleryImage(movieId: movieId, index: target) {
+                    images[target] = cached
+                } else if let fetched = try? await api.fetchMovieImage(movieId: movieId, index: target) {
+                    images[target] = fetched
+                }
+            }
         }
     }
 
