@@ -52,5 +52,9 @@ jobs:
             ${{ steps.meta.outputs.tags }}
             registry.cn-hangzhou.aliyuncs.com/lifex360/xx-spider:latest
           labels: ${{ steps.meta.outputs.labels }}
+          # 关闭 provenance/SBOM：阿里云 ACR 不识别 OCI attestation 清单
+          # （application/vnd.oci.empty.v1+json），否则推送会被 denied
+          provenance: false
+          sbom: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
