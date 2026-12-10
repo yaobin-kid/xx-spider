@@ -297,8 +297,12 @@ class DetailConfig(BaseModel):
 class CustomNetworkConfig(BaseModel):
     useProxy: bool = True
     useFlareSolverr: bool = True
-    # 该源的封面/剧照等图片资源直连，不走代理（图床通常不需要代理，走代理反而超时）
-    bypassProxyForMedia: bool = False
+    # 封面/剧照下载通道：
+    # auto   跟随站点代理设置（站点用代理则代理优先）
+    # direct 始终直连
+    # proxy  始终走代理
+    # 无论选哪种，失败都会自动换另一条通道兜底重试
+    mediaProxyMode: Literal["auto", "direct", "proxy"] = "auto"
     # 始终用浏览器渲染页面，适用于内容由 JS 动态生成、直接请求只有空壳的站点
     forceRender: bool = False
     # 渲染引擎：auto（Playwright 优先，失败退回 FlareSolverr）/ flaresolverr / playwright

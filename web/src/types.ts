@@ -224,7 +224,7 @@ export interface CustomDefinition {
   network: {
     useProxy: boolean;
     useFlareSolverr: boolean;
-    bypassProxyForMedia?: boolean;
+    mediaProxyMode?: "auto" | "direct" | "proxy";
     forceRender?: boolean;
     renderEngine?: "auto" | "flaresolverr" | "playwright";
     cookie: string;

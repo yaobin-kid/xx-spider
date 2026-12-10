@@ -120,7 +120,7 @@ function defaultDefinition(): CustomDefinition {
     network: {
       useProxy: true,
       useFlareSolverr: true,
-      bypassProxyForMedia: false,
+      mediaProxyMode: "auto",
       forceRender: false,
       renderEngine: "auto",
       cookie: "",
@@ -1579,15 +1579,28 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 />
                 使用全局/站点代理
               </label>
-              <label style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--text)" }}>
-                <input
-                  type="checkbox"
-                  style={{ width: "auto" }}
-                  checked={definition.network.bypassProxyForMedia === true}
-                  onChange={(e) => patch((d) => (d.network.bypassProxyForMedia = e.target.checked))}
-                />
-                封面 / 剧照等图片资源直连，不走代理（图床通常可直连，走代理反而容易超时）
-              </label>
+              <div className="field" style={{ marginTop: 4 }}>
+                <label>封面 / 剧照下载通道</label>
+                <select
+                  value={definition.network.mediaProxyMode || "auto"}
+                  onChange={(e) =>
+                    patch(
+                      (d) =>
+                        (d.network.mediaProxyMode = e.target.value as "auto" | "direct" | "proxy")
+                    )
+                  }
+                >
+                  <option value="auto">跟随站点（站点走代理则图片先用代理，否则先直连）</option>
+                  <option value="direct">始终直连（图床在国内、可直连时选它）</option>
+                  <option value="proxy">始终走代理（图床被墙、直连超时时选它）</option>
+                </select>
+                <p className="muted" style={{ margin: "6px 0 0", fontSize: 12, lineHeight: 1.6 }}>
+                  按上面的设置先尝试首选通道，连不上会自动换另一条通道再试一次，所以不必担心选错；
+                  最终仍失败时，日志会写明每个通道的耗时与错误类型，例如
+                  「图片下载失败 channel=直连 elapsed=8.0s error=ConnectTimeout」，
+                  并附带本机解析到的 IP，可据此判断是代理没通还是 DNS 被污染。
+                </p>
+              </div>
               <label style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--text)" }}>
                 <input
                   type="checkbox"

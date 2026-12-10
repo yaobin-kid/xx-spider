@@ -6,8 +6,10 @@ import json
 import logging
 import os
 import re
+import socket
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -18,6 +20,8 @@ from ..security import mask_url_credentials, merge_preserving_secrets, redact_se
 logger = logging.getLogger(__name__)
 
 NETWORK_SETTINGS_KEY = "network"
+# 某条下载通道连接失败后，短时间内不再优先尝试，避免每张图都白等连接超时
+CHANNEL_DOWN_TTL = 90.0
 CF_CHALLENGE_MARKERS = (
     "just a moment...",
     "cf-browser-verification",
@@ -39,6 +43,8 @@ class NetworkService:
 
     def __init__(self, db: Database) -> None:
         self.db = db
+        # host+通道 → 失效截止时间，连接类错误才记录
+        self._channel_down: dict[str, float] = {}
         self._ensure_defaults()
 
     def _ensure_defaults(self) -> None:
@@ -99,25 +105,66 @@ class NetworkService:
                 return site_proxy
         return str(raw.get("proxyUrl", "")).strip() or os.environ.get("AVSPIDER_PROXY_URL", "").strip()
 
-    def _bypass_proxy_for_media(self, source_id: str | None) -> bool:
-        """图片资源是否直连：按自定义采集源自己的网络设置决定。"""
+    def _custom_source_network(self, source_id: str | None) -> dict[str, Any]:
+        """读取自定义采集源的 network 配置（内置插件源返回空）。"""
         if not source_id:
-            return False
+            return {}
         with self.db.session() as conn:
             row = conn.execute(
                 "SELECT definition_json FROM custom_sources WHERE id = ?", (source_id,)
             ).fetchone()
         if not row:
-            return False
+            return {}
         try:
             definition = json.loads(row["definition_json"] or "{}")
         except json.JSONDecodeError:
-            return False
+            return {}
         network = definition.get("network")
-        if not isinstance(network, dict):
-            return False
-        # 勾选了“图片直连”，或者该源整体不使用代理时，图片都不走代理
-        return bool(network.get("bypassProxyForMedia")) or not bool(network.get("useProxy", True))
+        return network if isinstance(network, dict) else {}
+
+    def _media_proxy_candidates(self, source_id: str | None, source_proxy: str) -> list[str]:
+        """封面/剧照下载的通道顺序：首选 + 另一条兜底。
+
+        mediaProxyMode=direct 先直连；=proxy 先代理；=auto 跟随该源是否用代理。
+        没配代理时只有直连一条通道。
+        """
+        if not source_proxy:
+            return [""]
+        network = self._custom_source_network(source_id)
+        mode = str(network.get("mediaProxyMode") or "auto")
+        use_proxy = bool(network.get("useProxy", True))
+        direct_first = mode == "direct" or (mode == "auto" and not use_proxy)
+        return ["", source_proxy] if direct_first else [source_proxy, ""]
+
+    @staticmethod
+    def _channel_key(proxy_url: str, host: str) -> str:
+        return f"{proxy_url or 'direct'}@{host}"
+
+    def _channel_is_down(self, proxy_url: str, host: str) -> bool:
+        until = self._channel_down.get(self._channel_key(proxy_url, host), 0.0)
+        return until > time.monotonic()
+
+    def _mark_channel_down(self, proxy_url: str, host: str) -> None:
+        self._channel_down[self._channel_key(proxy_url, host)] = time.monotonic() + CHANNEL_DOWN_TTL
+
+    def _mark_channel_up(self, proxy_url: str, host: str) -> None:
+        self._channel_down.pop(self._channel_key(proxy_url, host), None)
+
+    def _resolve_ips(self, url: str) -> str:
+        """失败时附带本机解析到的 IP，便于判断是不是 DNS 被污染。"""
+        try:
+            host = urlsplit(url).hostname or ""
+            if not host:
+                return ""
+            infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+            ips = []
+            for info in infos:
+                ip = str(info[4][0])
+                if ip not in ips:
+                    ips.append(ip)
+            return ", ".join(ips[:3])
+        except Exception:  # noqa: BLE001
+            return ""
 
     def build_scrape_context(
         self,
@@ -220,11 +267,12 @@ class NetworkService:
         # 按采集源设置决定首选通道（直连还是代理），另一条作为兜底：
         # 代理没通或图床在本地直连超时，都能自动换另一条路重试
         source_proxy = self.resolve_proxy_for_source(source_id)
-        direct_first = self._bypass_proxy_for_media(source_id) or not source_proxy
-        proxy_candidates: list[str] = [""] if direct_first else [source_proxy]
-        other = source_proxy if direct_first else ""
-        if other:
-            proxy_candidates.append(other)
+        proxy_candidates = self._media_proxy_candidates(source_id, source_proxy)
+        host = urlsplit(url).hostname or ""
+        # 近期连接失败过的通道排到后面，选不到时仍保留兜底
+        healthy = [c for c in proxy_candidates if not self._channel_is_down(c, host)]
+        if healthy:
+            proxy_candidates = healthy
 
         last_exc: Exception | None = None
         last_channel = ""
@@ -241,6 +289,7 @@ class NetworkService:
             cookies = dict(cf.get("cookies") or {})
 
             for _ in range(retries):
+                started = time.monotonic()
                 try:
                     client_kwargs: dict[str, Any] = {
                         # 连接阶段尽快失败，避免死通道把整次下载拖满超时
@@ -268,12 +317,25 @@ class NetworkService:
                                 headers["User-Agent"] = new_ua
                             continue
                         resp.raise_for_status()
+                        self._mark_channel_up(proxy_url, host)
                         return resp.content, resp.headers.get("content-type")
                 except Exception as exc:
                     last_exc = exc
+                    if isinstance(exc, (httpx.ConnectTimeout, httpx.ConnectError)):
+                        self._mark_channel_down(proxy_url, host)
+                    # 每个通道的失败单独记录，能看出到底是代理挂了还是直连被挡
+                    logger.warning(
+                        "图片下载失败 channel=%s elapsed=%.1fs error=%s: %s",
+                        last_channel,
+                        time.monotonic() - started,
+                        type(exc).__name__,
+                        exc,
+                    )
         # httpx 的超时异常 str() 往往为空，带上类型名才能看出是连接超时还是读取超时
         reason = f"{type(last_exc).__name__}: {last_exc}" if last_exc else "未知错误"
-        raise RuntimeError(f"拉取资源失败 ({url}, {last_channel}): {reason}")
+        ips = self._resolve_ips(url)
+        dns_hint = f", 本机解析={ips}" if ips else ""
+        raise RuntimeError(f"拉取资源失败 ({url}, {last_channel}{dns_hint}): {reason}")
 
     async def fetch_text(
         self,
