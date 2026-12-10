@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from typing import Any
 
@@ -211,56 +212,68 @@ class NetworkService:
     ) -> tuple[bytes, str | None]:
         """Download binary asset (e.g. cover image) using configured proxy & CF cookies."""
         raw = self.get_raw_settings()
-        # 图片类资源是否直连，由采集源自己的网络设置决定（不用代理 / 勾选图片直连）
-        proxy_url = (
-            "" if self._bypass_proxy_for_media(source_id) else self.resolve_proxy_for_source(source_id)
-        )
         cf = raw.get("cfBypass") or {}
         effective_timeout = timeout_ms or int(raw.get("timeoutMs", 20000))
         timeout_sec = max(effective_timeout / 1000.0, 3.0)
         retries = max(int(retries if retries is not None else cf.get("retries", 2)), 1)
 
-        headers: dict[str, str] = {}
-        if cf.get("userAgent"):
-            headers["User-Agent"] = str(cf["userAgent"])
-        if referer:
-            headers["Referer"] = referer
-        cookies = dict(cf.get("cookies") or {})
+        # 按采集源设置决定首选通道（直连还是代理），另一条作为兜底：
+        # 代理没通或图床在本地直连超时，都能自动换另一条路重试
+        source_proxy = self.resolve_proxy_for_source(source_id)
+        direct_first = self._bypass_proxy_for_media(source_id) or not source_proxy
+        proxy_candidates: list[str] = [""] if direct_first else [source_proxy]
+        other = source_proxy if direct_first else ""
+        if other:
+            proxy_candidates.append(other)
 
         last_exc: Exception | None = None
-        for _ in range(retries):
-            try:
-                client_kwargs: dict[str, Any] = {
-                    "timeout": timeout_sec,
-                    "follow_redirects": True,
-                    "headers": headers,
-                    "cookies": cookies,
-                }
-                if proxy_url:
-                    client_kwargs["proxy"] = proxy_url
-                async with httpx.AsyncClient(**client_kwargs) as client:
-                    resp = await client.get(url)
-                    if (
-                        _is_cf_challenge(resp.status_code, resp.text[:2000])
-                        and str(cf.get("solverUrl") or "").strip()
-                    ):
-                        _, new_cookies, new_ua = await self.solve_with_flaresolverr(
-                            referer or url,
-                            solver_url=str(cf["solverUrl"]),
-                            proxy_url=proxy_url,
-                            timeout_ms=int(raw.get("timeoutMs", 20000)),
-                        )
-                        cookies.update(new_cookies)
-                        if new_ua:
-                            headers["User-Agent"] = new_ua
-                        continue
-                    resp.raise_for_status()
-                    return resp.content, resp.headers.get("content-type")
-            except Exception as exc:
-                last_exc = exc
+        last_channel = ""
+        for proxy_url in proxy_candidates:
+            last_channel = (
+                # 只隐藏代理里的账号密码，保留主机端口，便于排查是哪条通道不通
+                f"代理 {re.sub(r'//[^/@]+@', '//***@', proxy_url)}" if proxy_url else "直连"
+            )
+            headers: dict[str, str] = {}
+            if cf.get("userAgent"):
+                headers["User-Agent"] = str(cf["userAgent"])
+            if referer:
+                headers["Referer"] = referer
+            cookies = dict(cf.get("cookies") or {})
+
+            for _ in range(retries):
+                try:
+                    client_kwargs: dict[str, Any] = {
+                        # 连接阶段尽快失败，避免死通道把整次下载拖满超时
+                        "timeout": httpx.Timeout(timeout_sec, connect=min(timeout_sec, 8.0)),
+                        "follow_redirects": True,
+                        "headers": headers,
+                        "cookies": cookies,
+                    }
+                    if proxy_url:
+                        client_kwargs["proxy"] = proxy_url
+                    async with httpx.AsyncClient(**client_kwargs) as client:
+                        resp = await client.get(url)
+                        if (
+                            _is_cf_challenge(resp.status_code, resp.text[:2000])
+                            and str(cf.get("solverUrl") or "").strip()
+                        ):
+                            _, new_cookies, new_ua = await self.solve_with_flaresolverr(
+                                referer or url,
+                                solver_url=str(cf["solverUrl"]),
+                                proxy_url=proxy_url,
+                                timeout_ms=int(raw.get("timeoutMs", 20000)),
+                            )
+                            cookies.update(new_cookies)
+                            if new_ua:
+                                headers["User-Agent"] = new_ua
+                            continue
+                        resp.raise_for_status()
+                        return resp.content, resp.headers.get("content-type")
+                except Exception as exc:
+                    last_exc = exc
         # httpx 的超时异常 str() 往往为空，带上类型名才能看出是连接超时还是读取超时
         reason = f"{type(last_exc).__name__}: {last_exc}" if last_exc else "未知错误"
-        raise RuntimeError(f"拉取资源失败 ({url}): {reason}")
+        raise RuntimeError(f"拉取资源失败 ({url}, {last_channel}): {reason}")
 
     async def fetch_text(
         self,
