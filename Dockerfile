@@ -33,5 +33,5 @@ COPY --from=web-builder /build/web/dist ./web/dist
 
 VOLUME ["/app/data"]
 EXPOSE 8000
-# change
+
 CMD ["uvicorn", "server.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
