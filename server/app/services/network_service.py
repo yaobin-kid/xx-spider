@@ -98,6 +98,26 @@ class NetworkService:
                 return site_proxy
         return str(raw.get("proxyUrl", "")).strip() or os.environ.get("AVSPIDER_PROXY_URL", "").strip()
 
+    def _bypass_proxy_for_media(self, source_id: str | None) -> bool:
+        """图片资源是否直连：按自定义采集源自己的网络设置决定。"""
+        if not source_id:
+            return False
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT definition_json FROM custom_sources WHERE id = ?", (source_id,)
+            ).fetchone()
+        if not row:
+            return False
+        try:
+            definition = json.loads(row["definition_json"] or "{}")
+        except json.JSONDecodeError:
+            return False
+        network = definition.get("network")
+        if not isinstance(network, dict):
+            return False
+        # 勾选了“图片直连”，或者该源整体不使用代理时，图片都不走代理
+        return bool(network.get("bypassProxyForMedia")) or not bool(network.get("useProxy", True))
+
     def build_scrape_context(
         self,
         *,
@@ -191,9 +211,9 @@ class NetworkService:
     ) -> tuple[bytes, str | None]:
         """Download binary asset (e.g. cover image) using configured proxy & CF cookies."""
         raw = self.get_raw_settings()
-        # 图片类资源允许直连：图床大多不需要代理，走代理反而更容易超时
+        # 图片类资源是否直连，由采集源自己的网络设置决定（不用代理 / 勾选图片直连）
         proxy_url = (
-            "" if raw.get("bypassProxyForMedia") else self.resolve_proxy_for_source(source_id)
+            "" if self._bypass_proxy_for_media(source_id) else self.resolve_proxy_for_source(source_id)
         )
         cf = raw.get("cfBypass") or {}
         effective_timeout = timeout_ms or int(raw.get("timeoutMs", 20000))

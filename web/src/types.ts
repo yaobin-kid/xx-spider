@@ -112,7 +112,6 @@ export interface PluginItem {
 
 export interface NetworkSettings {
   proxyUrl: string;
-  bypassProxyForMedia?: boolean;
   proxyUrlConfigured?: boolean;
   timeoutMs: number;
   cfBypass: {
@@ -197,8 +196,15 @@ export interface MagnetConfig {
   sizeBytesPath: string;
 }
 
+export interface TextReplaceRule {
+  pattern: string;
+  replacement: string;
+  regex: boolean;
+}
+
 export interface CustomDefinition {
   baseUrl: string;
+  cleanup?: TextReplaceRule[];
   list: {
     urlTemplate: string;
     firstPageUrl: string;
@@ -218,6 +224,7 @@ export interface CustomDefinition {
   network: {
     useProxy: boolean;
     useFlareSolverr: boolean;
+    bypassProxyForMedia?: boolean;
     forceRender?: boolean;
     renderEngine?: "auto" | "flaresolverr" | "playwright";
     cookie: string;

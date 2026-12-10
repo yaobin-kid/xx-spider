@@ -26,6 +26,7 @@ from server.app.models import (
     CustomSourceDefinition,
     MagnetConfig,
     MagnetRule,
+    TextReplaceRule,
 )
 from server.app.services.custom_scraper_service import (
     _best_image_src,
@@ -360,6 +361,26 @@ def test_cover_octet_stream_normalized(test_client: TestClient) -> None:
     data, ctype = storage.read_cover(rel)
     assert data.startswith(b"\xff\xd8\xff")
     assert ctype == "image/jpeg"
+
+
+def test_cleanup_rules_strip_injected_ads(test_client: TestClient) -> None:
+    """站点植入的广告前后缀应被清洗掉，URL 字段不受影响。"""
+    service = test_client.app.state.container.custom_scraper
+    rules = [
+        TextReplaceRule(pattern="MyAv番号查询--", replacement="", regex=False),
+        TextReplaceRule(pattern=r"\s*\[广告\]$", replacement="", regex=True),
+    ]
+    item = {
+        "title": "MyAv番号查询--Favorite Sin 2 [广告]",
+        "studio": "MyAv番号查询--Studio",
+        "coverUrl": "https://img.local/MyAv番号查询--.jpg",
+        "actors": ["MyAv番号查询--演员甲"],
+    }
+    cleaned = service._apply_cleanup(item, rules)
+    assert cleaned["title"] == "Favorite Sin 2"
+    assert cleaned["studio"] == "Studio"
+    assert cleaned["coverUrl"] == "https://img.local/MyAv番号查询--.jpg"
+    assert cleaned["actors"] == ["演员甲"]
 
 
 def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestClient) -> None:

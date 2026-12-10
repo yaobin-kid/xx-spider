@@ -41,6 +41,7 @@ from ..models import (
     FieldRule,
     MagnetConfig,
     MagnetRule,
+    TextReplaceRule,
 )
 from .browser_renderer import playwright_available, render_with_playwright
 from .network_service import NetworkService
@@ -820,7 +821,7 @@ class CustomScraperService:
             item = normalize_movie_item(raw, list_url=page_url)
             if not item.get("title") and not item.get("detailUrl"):
                 continue
-            items.append(item)
+            items.append(self._apply_cleanup(item, definition.cleanup))
 
         if cfg.nextUrlSelector.strip():
             try:
@@ -845,7 +846,40 @@ class CustomScraperService:
             raw[key] = extract_value(soup, rule, detail_url)
         raw["detailUrl"] = raw.get("detailUrl") or detail_url
         raw["detailHtml"] = html
-        return normalize_movie_item(raw, detail_url=detail_url)
+        return self._apply_cleanup(
+            normalize_movie_item(raw, detail_url=detail_url), definition.cleanup
+        )
+
+    def _cleanup_value(self, value: Any, rules: list[TextReplaceRule]) -> Any:
+        if isinstance(value, list):
+            return [self._cleanup_value(item, rules) for item in value]
+        if not isinstance(value, str):
+            return value
+        text = value
+        for rule in rules:
+            if not rule.pattern:
+                continue
+            if rule.regex:
+                try:
+                    text = re.sub(rule.pattern, rule.replacement, text)
+                except re.error:
+                    continue
+            else:
+                text = text.replace(rule.pattern, rule.replacement)
+        return text.strip()
+
+    def _apply_cleanup(
+        self, item: dict[str, Any], rules: list[TextReplaceRule]
+    ) -> dict[str, Any]:
+        """对除 URL 外的文本字段应用清洗规则，去掉站点植入的广告前后缀。"""
+        if not rules:
+            return item
+        cleaned = dict(item)
+        for key, value in cleaned.items():
+            if "url" in key.lower() or key == "detailHtml":
+                continue
+            cleaned[key] = self._cleanup_value(value, rules)
+        return cleaned
 
     def _resolve_vars(
         self,

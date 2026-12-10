@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, List, Literal
 from pydantic import BaseModel, Field
 
 
@@ -134,8 +134,6 @@ class CfBypassConfig(BaseModel):
 
 class NetworkSettingsPayload(BaseModel):
     proxyUrl: str = ""
-    # 封面/剧照等图片资源直连，不走代理（图床通常不需要代理，走代理反而超时）
-    bypassProxyForMedia: bool = False
     timeoutMs: int = 20000
     cfBypass: CfBypassConfig = Field(default_factory=CfBypassConfig)
     siteProxies: dict[str, str] = Field(default_factory=dict)
@@ -299,6 +297,8 @@ class DetailConfig(BaseModel):
 class CustomNetworkConfig(BaseModel):
     useProxy: bool = True
     useFlareSolverr: bool = True
+    # 该源的封面/剧照等图片资源直连，不走代理（图床通常不需要代理，走代理反而超时）
+    bypassProxyForMedia: bool = False
     # 始终用浏览器渲染页面，适用于内容由 JS 动态生成、直接请求只有空壳的站点
     forceRender: bool = False
     # 渲染引擎：auto（Playwright 优先，失败退回 FlareSolverr）/ flaresolverr / playwright
@@ -320,12 +320,27 @@ class BehaviorConfig(BaseModel):
     maxPagesPerRun: int = 5
 
 
+class TextReplaceRule(BaseModel):
+    """文本清洗规则：把采集结果里的广告/前后缀替换掉。
+
+    regex=True 时 pattern 按正则处理，否则按普通字符串替换。
+    """
+
+    pattern: str = ""
+    replacement: str = ""
+    regex: bool = True
+
+
 class CustomSourceDefinition(BaseModel):
     baseUrl: str = ""
     list: ListConfig = Field(default_factory=ListConfig)
     detail: DetailConfig = Field(default_factory=DetailConfig)
     network: CustomNetworkConfig = Field(default_factory=CustomNetworkConfig)
     behavior: BehaviorConfig = Field(default_factory=BehaviorConfig)
+    # 对所有文本字段生效的清洗规则（标题、片商、演员等），不处理 URL
+    # 注意：类体内有名为 list 的字段，会遮蔽内置 list，
+    # 所以这里用 List 注解 + lambda 工厂（直接写 list 会被解析成 FieldInfo）
+    cleanup: List[TextReplaceRule] = Field(default_factory=lambda: [])
 
 
 class CustomSourcePayload(BaseModel):

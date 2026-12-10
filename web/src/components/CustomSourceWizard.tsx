@@ -82,6 +82,7 @@ const EMPTY_RULE: FieldRule = { selector: "", attr: "text", multiple: false, reg
 function defaultDefinition(): CustomDefinition {
   return {
     baseUrl: "",
+    cleanup: [],
     list: {
       urlTemplate: "",
       firstPageUrl: "",
@@ -119,6 +120,7 @@ function defaultDefinition(): CustomDefinition {
     network: {
       useProxy: true,
       useFlareSolverr: true,
+      bypassProxyForMedia: false,
       forceRender: false,
       renderEngine: "auto",
       cookie: "",
@@ -827,6 +829,82 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               />
             </div>
           </div>
+          <div className="panel-card" style={{ marginTop: 16 }}>
+            <div className="panel-head">
+              <h3>文本清洗（可选）</h3>
+            </div>
+            <p className="muted" style={{ marginTop: 0 }}>
+              去掉站点在标题、片商等字段里植入的广告前后缀。普通替换直接填原文（如{" "}
+              <code>MyAv番号查询--</code>）；勾选「正则」可写 <code>^MyAv番号查询--</code>
+              这类表达式。URL 字段不会被处理。
+            </p>
+            {(definition.cleanup || []).map((rule, idx) => (
+              <div
+                key={idx}
+                style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap", alignItems: "center" }}
+              >
+                <input
+                  placeholder="要匹配的文字或正则"
+                  value={rule.pattern}
+                  style={{ flex: "2 1 200px" }}
+                  onChange={(e) =>
+                    patch((d) => {
+                      if (!d.cleanup) d.cleanup = [];
+                      d.cleanup[idx].pattern = e.target.value;
+                    })
+                  }
+                />
+                <input
+                  placeholder="替换为（留空=删除）"
+                  value={rule.replacement}
+                  style={{ flex: "1 1 140px" }}
+                  onChange={(e) =>
+                    patch((d) => {
+                      if (!d.cleanup) d.cleanup = [];
+                      d.cleanup[idx].replacement = e.target.value;
+                    })
+                  }
+                />
+                <label style={{ fontSize: 12, display: "flex", gap: 4, alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: "auto" }}
+                    checked={rule.regex}
+                    onChange={(e) =>
+                      patch((d) => {
+                        if (!d.cleanup) d.cleanup = [];
+                        d.cleanup[idx].regex = e.target.checked;
+                      })
+                    }
+                  />
+                  正则
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    patch((d) => {
+                      if (d.cleanup) d.cleanup.splice(idx, 1);
+                    })
+                  }
+                >
+                  删除
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() =>
+                patch((d) => {
+                  if (!d.cleanup) d.cleanup = [];
+                  d.cleanup.push({ pattern: "", replacement: "", regex: false });
+                })
+              }
+            >
+              添加清洗规则
+            </button>
+          </div>
           {htmlPreview && (
             <div className="preview-box" style={{ marginTop: 10 }}>
               {htmlPreview.slice(0, 6000)}
@@ -1500,6 +1578,15 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   onChange={(e) => patch((d) => (d.network.useProxy = e.target.checked))}
                 />
                 使用全局/站点代理
+              </label>
+              <label style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--text)" }}>
+                <input
+                  type="checkbox"
+                  style={{ width: "auto" }}
+                  checked={definition.network.bypassProxyForMedia === true}
+                  onChange={(e) => patch((d) => (d.network.bypassProxyForMedia = e.target.checked))}
+                />
+                封面 / 剧照等图片资源直连，不走代理（图床通常可直连，走代理反而容易超时）
               </label>
               <label style={{ display: "flex", gap: 8, alignItems: "center", color: "var(--text)" }}>
                 <input
