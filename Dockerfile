@@ -24,6 +24,7 @@ RUN apt-get update \
 RUN playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
+
 # 3) 构建期冒烟测试：镜像里 Chromium 起不来就直接失败，避免发布坏镜像
 RUN python -c "from playwright.sync_api import sync_playwright; pw = sync_playwright().start(); browser = pw.chromium.launch(args=['--no-sandbox', '--disable-dev-shm-usage']); page = browser.new_page(); page.set_content('<h1>ok</h1>'); assert 'ok' in page.content(); browser.close(); pw.stop(); print('playwright chromium ok')"
 
