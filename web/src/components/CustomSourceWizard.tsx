@@ -116,6 +116,7 @@ function defaultDefinition(): CustomDefinition {
       useProxy: true,
       useFlareSolverr: true,
       forceRender: false,
+      renderEngine: "auto",
       cookie: "",
       userAgent: "",
       headers: {},
@@ -254,11 +255,67 @@ export function ScraperGuide() {
   );
 }
 
-function SelectorHelp() {
+const REGEX_PRESETS: Array<{ label: string; pattern: string; sample: string }> = [
+  { label: "完整日期", pattern: "\\d{4}-\\d{2}-\\d{2}", sample: "2026-12-18" },
+  { label: "只取年份", pattern: "(\\d{4})", sample: "2026-12-18 → 2026" },
+  { label: "年月", pattern: "\\d{4}[-/年]\\d{1,2}", sample: "2026-12 / 2026年12" },
+  { label: "时分秒", pattern: "\\d{1,2}:\\d{2}:\\d{2}", sample: "01:23:45" },
+  { label: "中文时长", pattern: "\\d+\\s*(?:分钟|分鐘|min)", sample: "120分钟" },
+  { label: "番号", pattern: "([A-Z]{2,6}-\\d{2,5})", sample: "HEYZO-3999" },
+  { label: "分辨率", pattern: "(\\d{3,4})\\s*[x×]\\s*(\\d{3,4})", sample: "1920x1080" },
+  { label: "文件大小", pattern: "([\\d.]+\\s*(?:GB|MB|TB|GiB|MiB))", sample: "4.08GB" },
+  { label: "磁力链接", pattern: "(magnet:\\?xt=urn:btih:[A-Za-z0-9]+)", sample: "magnet:?xt=urn:btih:…" },
+];
+
+function RegexPresetList() {
+  const [copied, setCopied] = useState("");
+  const copy = async (pattern: string) => {
+    try {
+      await navigator.clipboard.writeText(pattern);
+      setCopied(pattern);
+      window.setTimeout(() => setCopied(""), 1500);
+    } catch {
+      // 剪贴板不可用时忽略，用户仍可手动选中复制
+    }
+  };
   return (
-    <details className="selector-help">
-      <summary>选择器与正则速查（点击展开）</summary>
-      <div className="help-content">
+    <div>
+      <h5>常用正则（点复制）</h5>
+      {REGEX_PRESETS.map((item) => (
+        <div className="regex-preset" key={item.label}>
+          <div className="regex-preset-body">
+            <strong>{item.label}</strong>
+            <code>{item.pattern}</code>
+            <span className="regex-sample">示例：{item.sample}</span>
+          </div>
+          <button type="button" className="ghost" onClick={() => copy(item.pattern)}>
+            {copied === item.pattern ? "已复制" : "复制"}
+          </button>
+        </div>
+      ))}
+      <p className="regex-tip">
+        默认取第 1 个括号里的内容；不需要截取时把正则留空，直接取属性原文。
+      </p>
+    </div>
+  );
+}
+
+function SelectorHelp({ open, onClose }: { open: boolean; onClose: () => void }) {
+  if (!open) return null;
+  return (
+    <div className="help-backdrop" onClick={onClose}>
+      <aside
+        className="help-drawer selector-help"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="help-drawer-head">
+          <strong>选择器与正则速查</strong>
+          <button type="button" className="ghost" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+        <div className="help-content">
+          <RegexPresetList />
         <h5>1. 基本写法</h5>
         <ul>
           <li>
@@ -410,8 +467,9 @@ function SelectorHelp() {
           <li>列表字段只在“当前条目”内查找；详情字段在整页查找</li>
           <li>测试为空时，先缩短选择器（先只写 class，确认命中后再补层级和序号）</li>
         </ul>
-      </div>
-    </details>
+        </div>
+      </aside>
+    </div>
   );
 }
 
@@ -421,6 +479,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     editing ? JSON.parse(JSON.stringify(editing.definition)) : defaultDefinition()
   );
   const [step, setStep] = useState(0);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [listResult, setListResult] = useState<CustomTestResult | null>(null);
   const [detailResult, setDetailResult] = useState<CustomTestResult | null>(null);
@@ -685,10 +744,13 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             {label}
           </button>
         ))}
+        <button type="button" className="step-help-btn" onClick={() => setHelpOpen(true)}>
+          选择器 / 正则速查
+        </button>
       </div>
       <p className="step-desc">{stepDescriptions[step]}</p>
 
-      <SelectorHelp />
+      <SelectorHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       <div className="field">
         <label>采集源名称</label>
@@ -1316,8 +1378,30 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 />
                 始终用浏览器渲染页面（JS 动态输出 / SPA 站点）
               </label>
+              <div className="field" style={{ marginTop: 4 }}>
+                <label>渲染引擎</label>
+                <select
+                  value={definition.network.renderEngine || "auto"}
+                  onChange={(e) =>
+                    patch(
+                      (d) =>
+                        (d.network.renderEngine = e.target.value as
+                          | "auto"
+                          | "flaresolverr"
+                          | "playwright")
+                    )
+                  }
+                >
+                  <option value="auto">自动（Playwright 优先，失败退回 FlareSolverr）</option>
+                  <option value="playwright">Playwright（服务端进程内 Chromium）</option>
+                  <option value="flaresolverr">FlareSolverr（外部求解服务）</option>
+                </select>
+              </div>
               <p style={{ fontSize: 12, color: "var(--muted)", margin: 0 }}>
-                需要先在「设置 → 网络」里填写 FlareSolverr 求解地址并确保服务已启动；未配置时会直接提示错误，不会静默返回未渲染的 HTML。
+                自动模式会两种引擎都尝试，日志里会标明实际使用的那一种。FlareSolverr 需在
+                「设置 → 网络」填写求解地址；Playwright 需在服务端执行
+                {" "}
+                <code>pip install playwright &amp;&amp; playwright install chromium</code>。
               </p>
             </div>
             <div className="field">

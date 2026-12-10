@@ -33,12 +33,14 @@ from bs4 import BeautifulSoup
 
 from ..db import Database, utc_now_iso
 from ..models import (
+    CustomNetworkConfig,
     CustomSourceDefinition,
     CustomSourcePayload,
     CustomSourceUpdatePayload,
     FieldRule,
     MagnetConfig,
 )
+from .browser_renderer import playwright_available, render_with_playwright
 from .network_service import NetworkService
 
 logger = logging.getLogger(__name__)
@@ -503,6 +505,58 @@ class CustomScraperService:
         window.append(now)
         throttle.last_at = now
 
+    def _render_engine_order(self, net: CustomNetworkConfig, solver_url: str) -> list[str]:
+        """按配置给出渲染引擎的尝试顺序，auto 模式在两种引擎间自动回退。"""
+        engine = (getattr(net, "renderEngine", "") or "auto").strip().lower()
+        if engine == "playwright":
+            return ["playwright"]
+        if engine == "flaresolverr":
+            return ["flaresolverr"]
+        allow_solver = bool(net.useFlareSolverr and solver_url)
+        order = ["playwright", "flaresolverr"] if playwright_available() else ["flaresolverr", "playwright"]
+        if not allow_solver:
+            order = [name for name in order if name != "flaresolverr"]
+        return order
+
+    async def _render_page(
+        self,
+        url: str,
+        *,
+        net: CustomNetworkConfig,
+        solver_url: str,
+        proxy_url: str,
+        timeout_ms: int,
+    ) -> tuple[str, dict[str, str], str]:
+        """调用可用的渲染引擎打开页面，返回 (HTML, cookies, UA)。"""
+        errors: list[str] = []
+        for name in self._render_engine_order(net, solver_url):
+            try:
+                if name == "playwright":
+                    page = await render_with_playwright(
+                        url, proxy_url=proxy_url, timeout_ms=timeout_ms
+                    )
+                    if not page.html.strip():
+                        raise RuntimeError("返回了空页面")
+                    logger.info("Playwright 渲染成功: %s", url)
+                    return page.html, page.cookies, page.user_agent
+                if not solver_url:
+                    raise RuntimeError("未配置求解地址（设置 → 网络）")
+                html, cookies, ua = await self.network.solve_with_flaresolverr(
+                    url, solver_url=solver_url, proxy_url=proxy_url, timeout_ms=timeout_ms
+                )
+                if not html.strip():
+                    raise RuntimeError("返回了空页面")
+                logger.info("FlareSolverr 渲染成功: %s", url)
+                return html, cookies, ua
+            except Exception as exc:  # noqa: BLE001 - 逐个引擎尝试并汇总错误
+                errors.append(f"{name}: {exc}")
+        if not errors:
+            raise RuntimeError(
+                "没有可用的渲染引擎：请在 设置 → 网络 配置 FlareSolverr，"
+                "或安装 Playwright（pip install playwright && playwright install chromium）"
+            )
+        raise RuntimeError("；".join(errors))
+
     async def _fetch_text(
         self,
         url: str,
@@ -531,38 +585,34 @@ class CustomScraperService:
         if net.useProxy:
             proxy_url = self.network.resolve_proxy_for_source(source_key)
         solver_url = str(cf.get("solverUrl") or "").strip()
-        use_solver = bool(net.useFlareSolverr and solver_url)
-        if net.forceRender and method.upper() == "GET" and not use_solver:
-            raise RuntimeError(
-                "已勾选“始终用浏览器渲染”，但没有可用的 FlareSolverr："
-                "请先在 设置 → 网络 → FlareSolverr 求解地址 里填写地址并确认服务已启动"
-            )
         timeout_sec = max(int(net.timeoutSec or 25), 5)
         attempts = max(1, int(net.retries or 1)) + 1
 
         last_exc: Exception | None = None
 
-        # 强制渲染：内容由 JS 动态生成时，直接请求只能拿到空壳，先交给浏览器渲染
-        if use_solver and net.forceRender and method.upper() == "GET":
+        # 强制渲染：内容由 JS 动态生成时，直接请求只能拿到空壳，先交给渲染引擎。
+        # 引擎按 net.renderEngine 选择，auto 模式会在 Playwright / FlareSolverr 之间自动回退。
+        if net.forceRender and method.upper() == "GET":
             try:
-                solved_html, solved_cookies, solved_ua = await self.network.solve_with_flaresolverr(
+                solved_html, solved_cookies, solved_ua = await self._render_page(
                     url,
+                    net=net,
                     solver_url=solver_url,
                     proxy_url=proxy_url,
                     timeout_ms=max(timeout_sec * 1000, 30000),
                 )
-                if solved_html.strip():
-                    solved_html = _inline_decoded_html(solved_html)
-                    cookies.update(solved_cookies)
-                    if solved_ua:
-                        headers["User-Agent"] = solved_ua
-                    if with_meta:
-                        return solved_html, 200, "text/html; charset=utf-8", url
-                    return solved_html
-                raise RuntimeError("FlareSolverr 返回了空页面")
             except Exception as exc:  # noqa: BLE001
                 # 明确要求渲染时不再静默退回普通请求，否则拿到的仍是未渲染的空壳
                 raise RuntimeError(f"浏览器渲染失败: {exc}") from exc
+            if solved_html.strip():
+                solved_html = _inline_decoded_html(solved_html)
+                cookies.update(solved_cookies)
+                if solved_ua:
+                    headers["User-Agent"] = solved_ua
+                if with_meta:
+                    return solved_html, 200, "text/html; charset=utf-8", url
+                return solved_html
+            raise RuntimeError("浏览器渲染失败: 返回了空页面")
 
         for attempt in range(attempts):
             await self._wait_turn(source_key, definition, delay_ms)
@@ -603,9 +653,10 @@ class CustomScraperService:
                     if resp.status_code in (403, 503) and any(
                         marker in text.lower() for marker in CF_MARKERS
                     ):
-                        if use_solver:
-                            solved_html, solved_cookies, solved_ua = await self.network.solve_with_flaresolverr(
+                        if net.useFlareSolverr and (solver_url or playwright_available()):
+                            solved_html, solved_cookies, solved_ua = await self._render_page(
                                 url,
+                                net=net,
                                 solver_url=solver_url,
                                 proxy_url=proxy_url,
                                 timeout_ms=max(timeout_sec * 1000, 30000),

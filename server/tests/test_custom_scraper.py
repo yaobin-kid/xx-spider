@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import base64
+import asyncio
 import copy
 import sys
 from pathlib import Path
@@ -19,7 +21,7 @@ from bs4 import BeautifulSoup
 
 from server.app.config import Settings
 from server.app.main import create_app
-from server.app.models import CustomSourceDefinition, MagnetConfig
+from server.app.models import CustomNetworkConfig, CustomSourceDefinition, MagnetConfig
 from server.app.services.custom_scraper_service import (
     _best_image_src,
     _inline_decoded_html,
@@ -515,4 +517,59 @@ def test_custom_source_definition_accepts_api_magnet_vars() -> None:
     definition = CustomSourceDefinition.model_validate(DEFINITION)
     assert definition.detail.magnets.mode == "ajax-html"
     assert definition.detail.magnets.vars[0].source == "detail-html"
+
+
+def test_render_engine_order_falls_back(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = test_client.app.state.container.custom_scraper
+    monkeypatch.setattr(
+        "server.app.services.custom_scraper_service.playwright_available", lambda: False
+    )
+
+    auto = CustomNetworkConfig(useFlareSolverr=True, renderEngine="auto")
+    assert service._render_engine_order(auto, "http://solver:8191/v1") == [
+        "flaresolverr",
+        "playwright",
+    ]
+    # 未配置求解地址时不应把 FlareSolverr 放进候选
+    assert service._render_engine_order(auto, "") == ["playwright"]
+
+    assert service._render_engine_order(
+        CustomNetworkConfig(renderEngine="playwright"), ""
+    ) == ["playwright"]
+    assert service._render_engine_order(
+        CustomNetworkConfig(renderEngine="flaresolverr"), "http://solver:8191/v1"
+    ) == ["flaresolverr"]
+
+
+def test_force_render_without_engine_reports_hint(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = test_client.app.state.container.custom_scraper
+    monkeypatch.setattr(
+        "server.app.services.custom_scraper_service.playwright_available", lambda: False
+    )
+    monkeypatch.setattr(service.network, "get_raw_settings", lambda: {})
+    definition = CustomSourceDefinition.model_validate(
+        {
+            **DEFINITION,
+            "network": {
+                "useProxy": False,
+                "useFlareSolverr": False,
+                "forceRender": True,
+                "renderEngine": "auto",
+            },
+        }
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        asyncio.run(
+            service._fetch_text(
+                "http://mock.local/list",
+                source_key="custom_render_test",
+                definition=definition,
+            )
+        )
+    assert "Playwright" in str(excinfo.value)
     assert definition.list.fields["detailUrl"].attr == "href"

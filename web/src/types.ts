@@ -206,6 +206,7 @@ export interface CustomDefinition {
     useProxy: boolean;
     useFlareSolverr: boolean;
     forceRender?: boolean;
+    renderEngine?: "auto" | "flaresolverr" | "playwright";
     cookie: string;
     userAgent: string;
     headers: Record<string, string>;
