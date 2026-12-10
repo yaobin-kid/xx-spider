@@ -112,6 +112,7 @@ export interface PluginItem {
 
 export interface NetworkSettings {
   proxyUrl: string;
+  bypassProxyForMedia?: boolean;
   proxyUrlConfigured?: boolean;
   timeoutMs: number;
   cfBypass: {

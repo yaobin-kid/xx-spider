@@ -791,6 +791,16 @@ export function SettingsView({ onToast }: Props) {
               )}
             </div>
 
+            <label style={{ display: "flex", gap: 8, alignItems: "center", gridColumn: "1 / -1" }}>
+              <input
+                type="checkbox"
+                style={{ width: "auto" }}
+                checked={Boolean(net.bypassProxyForMedia)}
+                onChange={(e) => setNet({ ...net, bypassProxyForMedia: e.target.checked })}
+              />
+              封面 / 剧照等图片资源直连，不走代理（图床通常可直连，走代理反而容易超时）
+            </label>
+
             <div className="field">
               <label>
                 FlareSolverr 求解地址 {net.cfBypass.solverUrlConfigured ? "· 已配置" : ""}

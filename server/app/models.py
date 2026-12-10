@@ -134,6 +134,8 @@ class CfBypassConfig(BaseModel):
 
 class NetworkSettingsPayload(BaseModel):
     proxyUrl: str = ""
+    # 封面/剧照等图片资源直连，不走代理（图床通常不需要代理，走代理反而超时）
+    bypassProxyForMedia: bool = False
     timeoutMs: int = 20000
     cfBypass: CfBypassConfig = Field(default_factory=CfBypassConfig)
     siteProxies: dict[str, str] = Field(default_factory=dict)

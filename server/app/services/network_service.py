@@ -191,7 +191,10 @@ class NetworkService:
     ) -> tuple[bytes, str | None]:
         """Download binary asset (e.g. cover image) using configured proxy & CF cookies."""
         raw = self.get_raw_settings()
-        proxy_url = self.resolve_proxy_for_source(source_id)
+        # 图片类资源允许直连：图床大多不需要代理，走代理反而更容易超时
+        proxy_url = (
+            "" if raw.get("bypassProxyForMedia") else self.resolve_proxy_for_source(source_id)
+        )
         cf = raw.get("cfBypass") or {}
         effective_timeout = timeout_ms or int(raw.get("timeoutMs", 20000))
         timeout_sec = max(effective_timeout / 1000.0, 3.0)
