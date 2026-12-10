@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 NETWORK_SETTINGS_KEY = "network"
 # 某条下载通道连接失败后，短时间内不再优先尝试，避免每张图都白等连接超时
 CHANNEL_DOWN_TTL = 90.0
+# 兜底浏览器 UA：很多图床会 403 掉 python-httpx 的默认 UA
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+HTML_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 CF_CHALLENGE_MARKERS = (
     "just a moment...",
     "cf-browser-verification",
@@ -105,8 +112,8 @@ class NetworkService:
                 return site_proxy
         return str(raw.get("proxyUrl", "")).strip() or os.environ.get("AVSPIDER_PROXY_URL", "").strip()
 
-    def _custom_source_network(self, source_id: str | None) -> dict[str, Any]:
-        """读取自定义采集源的 network 配置（内置插件源返回空）。"""
+    def _custom_source_definition(self, source_id: str | None) -> dict[str, Any]:
+        """读取自定义采集源的完整定义（内置插件源返回空）。"""
         if not source_id:
             return {}
         with self.db.session() as conn:
@@ -119,7 +126,11 @@ class NetworkService:
             definition = json.loads(row["definition_json"] or "{}")
         except json.JSONDecodeError:
             return {}
-        network = definition.get("network")
+        return definition if isinstance(definition, dict) else {}
+
+    def _custom_source_network(self, source_id: str | None) -> dict[str, Any]:
+        """读取自定义采集源的 network 配置。"""
+        network = self._custom_source_definition(source_id).get("network")
         return network if isinstance(network, dict) else {}
 
     def _media_proxy_candidates(self, source_id: str | None, source_proxy: str) -> list[str]:
@@ -248,6 +259,43 @@ class NetworkService:
         self._persist_cf_session(cookies_dict, user_agent or None)
         return html, cookies_dict, user_agent
 
+    def _source_headers(
+        self,
+        source_id: str | None,
+        cf: dict[str, Any],
+        *,
+        referer: str = "",
+        accept: str = IMAGE_ACCEPT,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """构造请求头与 Cookie：采集源自己的 UA/Cookie 优先，最后兜底浏览器 UA。"""
+        definition = self._custom_source_definition(source_id)
+        network = definition.get("network") if isinstance(definition.get("network"), dict) else {}
+        user_agent = (
+            str(network.get("userAgent") or "").strip()
+            or str(cf.get("userAgent") or "").strip()
+            or DEFAULT_USER_AGENT
+        )
+        headers: dict[str, str] = {
+            "User-Agent": user_agent,
+            "Accept": accept,
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        }
+        # 没传 Referer 时回退到采集源站点地址，应付图床的防盗链
+        effective_referer = referer.strip()
+        if not effective_referer:
+            base_url = str(definition.get("baseUrl") or "").strip()
+            if base_url:
+                effective_referer = base_url.rstrip("/") + "/"
+        if effective_referer:
+            headers["Referer"] = effective_referer
+        cookies = dict(cf.get("cookies") or {})
+        # 采集源里手填的 Cookie 字符串（a=b; c=d）也一并带上，部分图床要会话才能取图
+        for part in str(network.get("cookie") or "").split(";"):
+            name, sep, value = part.partition("=")
+            if sep and name.strip():
+                cookies[name.strip()] = value.strip()
+        return headers, cookies
+
     async def fetch_bytes(
         self,
         url: str,
@@ -281,12 +329,9 @@ class NetworkService:
                 # 只隐藏代理里的账号密码，保留主机端口，便于排查是哪条通道不通
                 f"代理 {re.sub(r'//[^/@]+@', '//***@', proxy_url)}" if proxy_url else "直连"
             )
-            headers: dict[str, str] = {}
-            if cf.get("userAgent"):
-                headers["User-Agent"] = str(cf["userAgent"])
-            if referer:
-                headers["Referer"] = referer
-            cookies = dict(cf.get("cookies") or {})
+            headers, cookies = self._source_headers(
+                source_id, cf, referer=referer, accept=IMAGE_ACCEPT
+            )
 
             for _ in range(retries):
                 started = time.monotonic()
@@ -297,6 +342,9 @@ class NetworkService:
                         "follow_redirects": True,
                         "headers": headers,
                         "cookies": cookies,
+                        # 代理只由上面的通道参数决定；忽略容器里的 HTTP_PROXY/ALL_PROXY，
+                        # 否则“直连”通道会悄悄又走环境变量里的代理
+                        "trust_env": False,
                     }
                     if proxy_url:
                         client_kwargs["proxy"] = proxy_url
@@ -351,12 +399,9 @@ class NetworkService:
         timeout_sec = max(int(raw.get("timeoutMs", 20000)) / 1000.0, 5.0)
         retries = max(int(cf.get("retries", 2)), 1)
 
-        headers: dict[str, str] = {}
-        if cf.get("userAgent"):
-            headers["User-Agent"] = str(cf["userAgent"])
-        if referer:
-            headers["Referer"] = referer
-        cookies = dict(cf.get("cookies") or {})
+        headers, cookies = self._source_headers(
+            source_id, cf, referer=referer, accept=HTML_ACCEPT
+        )
 
         last_exc: Exception | None = None
         for _ in range(retries):
@@ -366,6 +411,8 @@ class NetworkService:
                     "follow_redirects": True,
                     "headers": headers,
                     "cookies": cookies,
+                    # 不读取环境变量里的代理，避免和显式配置的通道互相打架
+                    "trust_env": False,
                 }
                 if proxy_url:
                     client_kwargs["proxy"] = proxy_url
