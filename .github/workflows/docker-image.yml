@@ -47,10 +47,13 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
+          # oci-mediatypes=false：改用 Docker schema 2 媒体类型，
+          # 否则阿里云 ACR 个人版读不出镜像层信息（OCI manifest 兼容性不足）
+          outputs: type=image,push=true,oci-mediatypes=false
           tags: |
             ${{ steps.meta.outputs.tags }}
             registry.cn-hangzhou.aliyuncs.com/lifex360/xx-spider:latest
+            registry.cn-hangzhou.aliyuncs.com/lifex360/xx-spider:${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
           # 关闭 provenance/SBOM：阿里云 ACR 不识别 OCI attestation 清单
           # （application/vnd.oci.empty.v1+json），否则推送会被 denied
