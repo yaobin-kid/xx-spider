@@ -16,6 +16,10 @@ DEFAULT_UA = (
 
 _INSTALL_HINT = "未安装 Playwright：请执行 pip install playwright && playwright install chromium"
 _BROWSER_HINT = "Playwright 浏览器内核未安装：请执行 playwright install chromium"
+_DRIVER_HINT = (
+    "Playwright 驱动无法启动：系统缺少运行库（如 libatomic.so.1）。"
+    "请执行 playwright install --with-deps chromium，或在容器内 apt-get install -y libatomic1"
+)
 
 
 @dataclass
@@ -80,4 +84,11 @@ async def render_with_playwright(
         message = str(exc)
         if "Executable doesn't exist" in message or "playwright install" in message:
             raise RuntimeError(_BROWSER_HINT) from exc
+        # 驱动进程起不来（缺系统库）时，Playwright 只会抛出底层管道错误，这里翻译成可操作的提示
+        if (
+            "libatomic" in message
+            or "Connection closed" in message
+            or "unable to perform operation" in message
+        ):
+            raise RuntimeError(_DRIVER_HINT) from exc
         raise RuntimeError(f"Playwright 渲染失败: {message}") from exc

@@ -1,5 +1,6 @@
 services:
   avspider:
+    image: ghcr.io/yaobin-kid/xx-spider:latest
     build: .
     container_name: avspider-server
     restart: unless-stopped

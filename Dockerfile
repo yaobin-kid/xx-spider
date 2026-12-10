@@ -14,10 +14,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY server/requirements.txt ./server/requirements.txt
 RUN pip install --no-cache-dir -r server/requirements.txt
 
-# 可选：把 Chromium 打进镜像以启用内置 Playwright 渲染引擎
-# 构建时加 --build-arg INSTALL_PLAYWRIGHT=true 即可（镜像会大约增加数百 MB）
-ARG INSTALL_PLAYWRIGHT=false
-RUN if [ "$INSTALL_PLAYWRIGHT" = "true" ]; then playwright install --with-deps chromium; fi
+# 内置 Playwright + Chromium，镜像开箱即可用于 JS 渲染（无需手动装系统依赖）
+RUN playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY server/ ./server/
 COPY --from=web-builder /build/web/dist ./web/dist
