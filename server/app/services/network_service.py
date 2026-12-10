@@ -140,6 +140,10 @@ class NetworkService:
                 (json.dumps(raw, ensure_ascii=False), utc_now_iso(), NETWORK_SETTINGS_KEY),
             )
 
+    def persist_cf_session(self, cookies: dict[str, str], user_agent: str | None = None) -> None:
+        """公开入口：把渲染拿到的 Cookie/UA 持久化，供后续直接请求复用。"""
+        self._persist_cf_session(cookies, user_agent)
+
     async def solve_with_flaresolverr(
         self,
         url: str,

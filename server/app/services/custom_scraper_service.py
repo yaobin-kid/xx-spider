@@ -526,17 +526,28 @@ class CustomScraperService:
         solver_url: str,
         proxy_url: str,
         timeout_ms: int,
+        cookies: dict[str, str] | None = None,
     ) -> tuple[str, dict[str, str], str, str]:
         """调用可用的渲染引擎打开页面，返回 (HTML, cookies, UA, 引擎名)。"""
         errors: list[str] = []
         for name in self._render_engine_order(net, solver_url):
             try:
                 if name == "playwright":
-                    page = await render_with_playwright(
-                        url, proxy_url=proxy_url, timeout_ms=timeout_ms
-                    )
+                    render_kwargs: dict[str, Any] = {
+                        "proxy_url": proxy_url,
+                        "timeout_ms": timeout_ms,
+                        "cookies": cookies,
+                    }
+                    if net.userAgent:
+                        render_kwargs["user_agent"] = net.userAgent
+                    page = await render_with_playwright(url, **render_kwargs)
                     if not page.html.strip():
                         raise RuntimeError("返回了空页面")
+                    # 把渲染拿到的会话持久化，后续直接请求可复用，减少挑战次数
+                    try:
+                        self.network.persist_cf_session(page.cookies, page.user_agent)
+                    except Exception:  # noqa: BLE001 - 持久化失败不影响本次采集
+                        logger.debug("持久化 CF 会话失败", exc_info=True)
                     logger.info("Playwright 渲染成功: %s", url)
                     return page.html, page.cookies, page.user_agent, name
                 if not solver_url:
@@ -601,6 +612,7 @@ class CustomScraperService:
                     solver_url=solver_url,
                     proxy_url=proxy_url,
                     timeout_ms=max(timeout_sec * 1000, 30000),
+                    cookies=cookies,
                 )
             except Exception as exc:  # noqa: BLE001
                 # 明确要求渲染时不再静默退回普通请求，否则拿到的仍是未渲染的空壳
@@ -653,9 +665,14 @@ class CustomScraperService:
                         )
                         resp = await client.request(method.upper(), url, **request)
                     text = _inline_decoded_html(resp.text)
-                    if resp.status_code in (403, 503) and any(
+                    # 挑战页不一定返回 403/503：以 cf-mitigated 头和正文特征为准
+                    cf_mitigated = (
+                        str(resp.headers.get("cf-mitigated") or "").lower() == "challenge"
+                    )
+                    cf_challenge = cf_mitigated or any(
                         marker in text.lower() for marker in CF_MARKERS
-                    ):
+                    )
+                    if cf_challenge:
                         if net.useFlareSolverr and (solver_url or playwright_available()):
                             solved_html, solved_cookies, solved_ua, engine = await self._render_page(
                                 url,
@@ -663,6 +680,7 @@ class CustomScraperService:
                                 solver_url=solver_url,
                                 proxy_url=proxy_url,
                                 timeout_ms=max(timeout_sec * 1000, 30000),
+                                cookies=cookies,
                             )
                             cookies.update(solved_cookies)
                             if solved_ua:
