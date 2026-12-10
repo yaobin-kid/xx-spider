@@ -250,6 +250,19 @@ class MagnetRequest(BaseModel):
     body: dict[str, Any] = Field(default_factory=dict)
 
 
+class MagnetRule(BaseModel):
+    """一条磁力提取规则：选择器 → 属性 → 正则 → 解码。
+
+    同一站点可能同时存在明文磁力链接和 base64 编码（如 onclick）两种写法，
+    配置多条规则后按顺序尝试，结果合并去重。
+    """
+
+    selector: str = ""
+    attr: str = "href"
+    regex: str = ""
+    decode: Literal["", "base64"] = ""
+
+
 class MagnetConfig(BaseModel):
     mode: Literal["html", "ajax-html", "json"] = "html"
     request: MagnetRequest = Field(default_factory=MagnetRequest)
@@ -262,6 +275,8 @@ class MagnetConfig(BaseModel):
     magnetRegex: str = ""
     # 正则截取后再解码：base64
     magnetDecode: Literal["", "base64"] = ""
+    # 附加规则：与上面的基础规则一起按顺序尝试（兼容多种磁力写法）
+    rules: list[MagnetRule] = Field(default_factory=list)
     nameSelector: str = ""
     sizeSelector: str = ""
     dateSelector: str = ""

@@ -105,6 +105,7 @@ function defaultDefinition(): CustomDefinition {
         magnetAttr: "href",
         magnetRegex: "",
         magnetDecode: "",
+        rules: [],
         nameSelector: "",
         sizeSelector: "",
         dateSelector: "",
@@ -1355,6 +1356,87 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   />
                   提取后再做 Base64 解码（如 onclick="copyToClipboard('...')" 里的编码值）
                 </label>
+                <div className="field">
+                  <label>附加磁力规则（可选，与上面的规则一起按顺序尝试）</label>
+                  {(definition.detail.magnets.rules || []).map((rule, idx) => (
+                    <div
+                      key={idx}
+                      style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap", alignItems: "center" }}
+                    >
+                      <input
+                        placeholder="选择器，如 button.SkuButton"
+                        value={rule.selector}
+                        style={{ flex: "2 1 170px" }}
+                        onChange={(e) =>
+                          patch((d) => {
+                            d.detail.magnets.rules![idx].selector = e.target.value;
+                          })
+                        }
+                      />
+                      <input
+                        placeholder="属性"
+                        value={rule.attr}
+                        style={{ flex: "1 1 80px" }}
+                        onChange={(e) =>
+                          patch((d) => {
+                            d.detail.magnets.rules![idx].attr = e.target.value;
+                          })
+                        }
+                      />
+                      <input
+                        placeholder="正则（可选）"
+                        value={rule.regex}
+                        style={{ flex: "2 1 150px" }}
+                        onChange={(e) =>
+                          patch((d) => {
+                            d.detail.magnets.rules![idx].regex = e.target.value;
+                          })
+                        }
+                      />
+                      <label style={{ fontSize: 12, display: "flex", gap: 4, alignItems: "center" }}>
+                        <input
+                          type="checkbox"
+                          style={{ width: "auto" }}
+                          checked={rule.decode === "base64"}
+                          onChange={(e) =>
+                            patch((d) => {
+                              d.detail.magnets.rules![idx].decode = e.target.checked ? "base64" : "";
+                            })
+                          }
+                        />
+                        B64
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          patch((d) => {
+                            d.detail.magnets.rules!.splice(idx, 1);
+                          })
+                        }
+                      >
+                        删除
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      patch((d) => {
+                        if (!d.detail.magnets.rules) d.detail.magnets.rules = [];
+                        d.detail.magnets.rules.push({
+                          selector: "",
+                          attr: "href",
+                          regex: "",
+                          decode: "",
+                        });
+                      })
+                    }
+                  >
+                    添加规则
+                  </button>
+                </div>
                 <div className="field">
                   <label>文件名字段选择器（可选）</label>
                   <input

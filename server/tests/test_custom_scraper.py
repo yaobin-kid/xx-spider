@@ -21,7 +21,12 @@ from bs4 import BeautifulSoup
 
 from server.app.config import Settings
 from server.app.main import create_app
-from server.app.models import CustomNetworkConfig, CustomSourceDefinition, MagnetConfig
+from server.app.models import (
+    CustomNetworkConfig,
+    CustomSourceDefinition,
+    MagnetConfig,
+    MagnetRule,
+)
 from server.app.services.custom_scraper_service import (
     _best_image_src,
     _inline_decoded_html,
@@ -307,6 +312,38 @@ def test_magnet_base64_in_onclick(test_client: TestClient) -> None:
     uri = magnets[0]["uri"]
     assert uri.startswith("magnet:?xt=urn:btih:5F8E8E4BF50D15EF4861F8344E2B000B2741AFEF")
     assert "&amp;" not in uri
+
+
+def test_magnet_multiple_rules_merge(test_client: TestClient) -> None:
+    """同一个页面同时存在明文磁力与 base64 磁力时，多条规则应合并去重。"""
+    service = test_client.app.state.container.custom_scraper
+    html = (
+        "<table><tr><td>"
+        '<a href="magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA">明文磁力</a>'
+        '<button class="SkuButton" '
+        "onclick=\"copyToClipboard('bWFnbmV0Oj94dD11cm46YnRpaDo1RjhFOEU0QkY1MEQxNUVG"
+        "NDg2MUY4MzQ0RTJCMDAwQjI3NDFBRkVGJmFtcDtkbj1bamF2bGlzdC5tZV0=')\">"
+        "复制</button>"
+        "</td></tr></table>"
+    )
+    cfg = MagnetConfig(
+        mode="html",
+        itemSelector="tr",
+        magnetSelector="a[href^='magnet:']",
+        rules=[
+            MagnetRule(
+                selector="button.SkuButton",
+                attr="onclick",
+                regex=r"copyToClipboard\('([^']+)'\)",
+                decode="base64",
+            )
+        ],
+    )
+    magnets = service.parse_magnet_html(html, cfg, "http://mock.local/detail/1")
+    uris = [m["uri"] for m in magnets]
+    assert len(uris) == 2
+    assert any("AAAA" in uri for uri in uris)
+    assert any("5F8E8E4B" in uri for uri in uris)
 
 
 def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestClient) -> None:

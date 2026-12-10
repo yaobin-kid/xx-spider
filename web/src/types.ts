@@ -164,6 +164,13 @@ export interface MagnetVar {
   max?: number;
 }
 
+export interface MagnetRule {
+  selector: string;
+  attr: string;
+  regex: string;
+  decode: "" | "base64";
+}
+
 export interface MagnetConfig {
   mode: "html" | "ajax-html" | "json";
   request: {
@@ -178,6 +185,7 @@ export interface MagnetConfig {
   magnetAttr?: string;
   magnetRegex?: string;
   magnetDecode?: "" | "base64";
+  rules?: MagnetRule[];
   nameSelector: string;
   sizeSelector: string;
   dateSelector: string;

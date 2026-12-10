@@ -40,6 +40,7 @@ from ..models import (
     CustomSourceUpdatePayload,
     FieldRule,
     MagnetConfig,
+    MagnetRule,
 )
 from .browser_renderer import playwright_available, render_with_playwright
 from .network_service import NetworkService
@@ -170,12 +171,12 @@ def _b64_decode_text(value: str) -> str:
         return value
 
 
-def _format_magnet(value: Any, cfg: MagnetConfig) -> str:
-    """按磁力配置做 正则截取 → base64 解码 → HTML 反转义。"""
+def _format_magnet(value: Any, *, regex: str = "", decode: str = "") -> str:
+    """按磁力规则做 正则截取 → base64 解码 → HTML 反转义。"""
     text = str(value or "").strip()
-    if cfg.magnetRegex:
-        text = _apply_regex(text, cfg.magnetRegex, 1)
-    if cfg.magnetDecode == "base64":
+    if regex:
+        text = _apply_regex(text, regex, 1)
+    if decode == "base64":
         text = _b64_decode_text(text)
     return html_unescape(text).strip()
 
@@ -899,26 +900,59 @@ class CustomScraperService:
             return [self._substitute(v, mapping) for v in value]
         return value
 
+    def _magnet_rules(self, cfg: MagnetConfig) -> list[MagnetRule]:
+        """基础规则 + 附加规则，按配置顺序尝试。"""
+        rules: list[MagnetRule] = []
+        if cfg.magnetSelector.strip():
+            rules.append(
+                MagnetRule(
+                    selector=cfg.magnetSelector,
+                    attr=cfg.magnetAttr or "href",
+                    regex=cfg.magnetRegex,
+                    decode=cfg.magnetDecode,
+                )
+            )
+        for rule in cfg.rules:
+            if rule.selector.strip():
+                rules.append(rule)
+        return rules
+
+    def _collect_row_magnets(
+        self,
+        row: Any,
+        rules: list[MagnetRule],
+        seen: set[str],
+    ) -> list[tuple[str, str]]:
+        """在一行/整页范围内应用全部规则，返回 [(uri, 文本)]。"""
+        found: list[tuple[str, str]] = []
+        for rule in rules:
+            try:
+                links = row.select(rule.selector)
+            except Exception:
+                continue
+            for link in links:
+                uri = _format_magnet(
+                    link.get(rule.attr or "href"), regex=rule.regex, decode=rule.decode
+                )
+                if not uri.startswith("magnet:") or uri in seen:
+                    continue
+                seen.add(uri)
+                found.append((uri, link.get_text(" ", strip=True)))
+        return found
+
     def parse_magnet_html(
         self, html: str, cfg: MagnetConfig, page_url: str
     ) -> list[dict[str, Any]]:
         soup = BeautifulSoup(html, "lxml")
+        rules = self._magnet_rules(cfg)
+        if not rules:
+            return []
         if not cfg.itemSelector.strip():
             # 未配置条目容器时，直接收集页面内所有磁力链接
             magnets: list[dict[str, Any]] = []
-            seen: set[str] = set()
-            for link in soup.select(cfg.magnetSelector):
-                uri = _format_magnet(link.get(cfg.magnetAttr or "href"), cfg)
-                if not uri.startswith("magnet:") or uri in seen:
-                    continue
-                seen.add(uri)
+            for uri, text in self._collect_row_magnets(soup, rules, set()):
                 magnets.append(
-                    {
-                        "uri": uri,
-                        "name": link.get_text(" ", strip=True),
-                        "sizeText": "",
-                        "sizeBytes": 0,
-                    }
+                    {"uri": uri, "name": text, "sizeText": "", "sizeBytes": 0}
                 )
             return magnets
         try:
@@ -926,33 +960,27 @@ class CustomScraperService:
         except Exception as exc:
             raise ValueError(f"磁力条目选择器语法有误: {exc}") from exc
         magnets = []
-        seen = set()
+        seen: set[str] = set()
         for row in rows:
-            try:
-                link = row.select_one(cfg.magnetSelector)
-            except Exception:
-                link = None
-            if not link:
-                continue
-            uri = _format_magnet(link.get(cfg.magnetAttr or "href"), cfg)
-            if not uri.startswith("magnet:") or uri in seen:
+            row_magnets = self._collect_row_magnets(row, rules, seen)
+            if not row_magnets:
                 continue
             if cfg.nameSelector.strip():
                 name = extract_value(row, FieldRule(selector=cfg.nameSelector), page_url)
             else:
-                name = link.get_text(" ", strip=True)
+                name = row_magnets[0][1]
             size_text = ""
             if cfg.sizeSelector.strip():
                 size_text = extract_value(row, FieldRule(selector=cfg.sizeSelector), page_url)
-            seen.add(uri)
-            magnets.append(
-                {
-                    "uri": uri,
-                    "name": _to_text(name).strip(),
-                    "sizeText": _to_text(size_text).strip(),
-                    "sizeBytes": parse_size_bytes(_to_text(size_text)),
-                }
-            )
+            for uri, _text in row_magnets:
+                magnets.append(
+                    {
+                        "uri": uri,
+                        "name": _to_text(name).strip(),
+                        "sizeText": _to_text(size_text).strip(),
+                        "sizeBytes": parse_size_bytes(_to_text(size_text)),
+                    }
+                )
         return magnets
 
     def parse_magnet_json(self, data: Any, cfg: MagnetConfig) -> list[dict[str, Any]]:
@@ -969,7 +997,11 @@ class CustomScraperService:
             if isinstance(entry, str):
                 uri, name, size_text, size_bytes = entry, "", "", 0
             elif isinstance(entry, dict):
-                uri = _format_magnet(get_json_path(entry, cfg.magnetPath), cfg)
+                uri = _format_magnet(
+                    get_json_path(entry, cfg.magnetPath),
+                    regex=cfg.magnetRegex,
+                    decode=cfg.magnetDecode,
+                )
                 name = _to_text(get_json_path(entry, cfg.namePath))
                 size_text = _to_text(get_json_path(entry, cfg.sizePath))
                 try:
