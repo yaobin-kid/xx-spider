@@ -273,7 +273,6 @@ private struct DetailImageViewerScreen: View {
 
     @State private var index: Int
     @State private var images: [Int: UIImage] = [:]
-    @State private var lastImage: UIImage?
     @State private var failed = false
 
     private let coverKey = -1
@@ -299,25 +298,16 @@ private struct DetailImageViewerScreen: View {
         images[isGallery ? index : coverKey]
     }
 
-    /// 新一页还在加载时继续显示上一张，避免翻页时闪白
-    private var displayImage: UIImage? {
-        currentImage ?? lastImage
-    }
-
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let image = displayImage {
+            if let image = currentImage {
                 ZoomableCoverView(
                     image: image,
                     onSwipeLeft: isGallery ? { move(by: 1) } : nil,
                     onSwipeRight: isGallery ? { move(by: -1) } : nil
                 )
                 .id(isGallery ? index : coverKey)
-                if currentImage == nil {
-                    ProgressView()
-                        .tint(.white)
-                }
             } else if failed {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.badge.exclamationmark")
@@ -327,13 +317,14 @@ private struct DetailImageViewerScreen: View {
                 }
                 .foregroundStyle(.white.opacity(0.8))
             } else {
+                // 序号切换后新图未到之前只显示加载态，避免把上一张图当成当前页
                 ProgressView("正在加载大图...")
                     .tint(.white)
                     .foregroundStyle(.white)
             }
         }
         .overlay(alignment: .topTrailing) {
-            if displayImage == nil {
+            if currentImage == nil {
                 Button {
                     dismiss()
                 } label: {
@@ -374,7 +365,10 @@ private struct DetailImageViewerScreen: View {
 
     private func load() async {
         let key = isGallery ? index : coverKey
-        if images[key] != nil { return }
+        if images[key] != nil {
+            prefetchNeighbors()
+            return
+        }
         if isGallery, index == currentStartIndex, let initialImage {
             images[key] = initialImage
         } else if !isGallery, let initialImage {
@@ -388,14 +382,14 @@ private struct DetailImageViewerScreen: View {
         } else {
             if let cached = CoverImageCache.shared.image(for: movieId) {
                 images[key] = cached
-            } else {
-                images[key] = try? await api.fetchCoverImage(movieId: movieId)
+            } else if let fetched = try? await api.fetchCoverImage(movieId: movieId) {
+                images[key] = fetched
             }
         }
-        if let loaded = images[key] {
-            lastImage = loaded
+        if images[key] != nil {
             prefetchNeighbors()
-        } else {
+        } else if !Task.isCancelled {
+            // 快速翻页时旧任务会被取消，别把它误判成“加载失败”
             failed = true
         }
     }

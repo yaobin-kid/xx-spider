@@ -463,11 +463,66 @@ function SelectorHelp({ open, onClose }: { open: boolean; onClose: () => void })
           </li>
         </ul>
         <p className="help-warn">
-          选择器无法按文字内容（如“發行日期”）匹配，只能用结构定位；因此优先用父级
-          class + <code>nth-of-type</code> 序号，再用正则从整段文本里截取需要的时间。
+          选择器支持按文字内容定位：<code>p:-soup-contains("發行日期")</code>{" "}
+          会选中包含该文字的 p，比数序号稳得多。只有页面结构非常固定时才用{" "}
+          <code>nth-of-type</code> 序号。
         </p>
 
-        <h5>9. 调试建议</h5>
+        <h5>9. 实战示例：信息块（识别码 / 日期 / 时长 / 片商 / 类别 / 演员）</h5>
+        <pre>{`<div class="col-md-3 info">
+  <p><span class="header">識別碼:</span> <span>SAMPLE-108</span></p>
+  <p><span class="header">發行日期:</span> 2026-08-15</p>
+  <p><span class="header">長度:</span> 120分鐘</p>
+  <p><span class="header">製作商:</span> <a href="/studio/b2">星光映像</a></p>
+  <p class="header">類別:</p>
+  <p><span class="genre"><a href="/genre/g1">劇情</a></span>
+     <span class="genre"><a href="/genre/g2">喜劇</a></span></p>
+  <ul><div id="star_vf4" class="star-box">
+    <div class="star-name"><a href="/star/s01">林夏希</a></div>
+  </div></ul>
+</div>`}</pre>
+        <ul>
+          <li>
+            番号：<code>div.col-md-3.info &gt; p:-soup-contains("識別碼") span:last-of-type</code>
+            ，属性 <code>text</code> → <code>SAMPLE-108</code>
+          </li>
+          <li>
+            发行日期：<code>div.col-md-3.info &gt; p:-soup-contains("發行日期")</code>
+            ，属性 <code>text</code>，正则 <code>\d&#123;4&#125;-\d&#123;2&#125;-\d&#123;2&#125;</code> →{" "}
+            <code>2026-08-15</code>
+          </li>
+          <li>
+            时长：<code>div.col-md-3.info &gt; p:-soup-contains("長度")</code>
+            ，正则 <code>\d+</code> → <code>120</code>（要带单位就用 <code>\d+\s*分鐘</code>）
+          </li>
+          <li>
+            导演 / 制作商 / 发行商 / 系列：在对应 p 后面接 <code> a</code>，
+            如 <code>div.col-md-3.info &gt; p:-soup-contains("製作商") a</code>，属性 <code>text</code> →{" "}
+            <code>星光映像</code>
+          </li>
+          <li>
+            类别（多值）：<code>div.col-md-3.info &gt; p:-soup-contains("類別") + p span.genre a</code>
+            ，勾选“多条” → <code>劇情 / 喜劇 / …</code>。
+            <code>+ p</code> 表示紧挨着的下一个同级 p，避免把包含“類別”的标题 p 也算进去
+          </li>
+          <li>
+            演员（多值）：<code>div.col-md-3.info div[id^="star_"] .star-name a</code>
+            ，勾选“多条” → <code>林夏希</code>。
+            用 <code>[id^="star_"]</code> 是因为 id 会随影片变化（star_vf4…），
+            也可以简写成 <code>div.star-box .star-name a</code>
+          </li>
+          <li>
+            演员兜底（页面底部还有一列同名链接）：<code>div.col-md-3.info &gt; p:-soup-contains("演員") + p a</code>
+          </li>
+        </ul>
+        <p className="help-warn">
+          别用 <code>p:nth-of-type(8)</code> 这类硬编码序号：本结构里“類別”标题本身也是一个{" "}
+          <code>p</code>，序号一改就错位；按文字定位（<code>:-soup-contains</code>）最稳。
+          取值时注意 <code>span.header</code> 只是标签，值在它后面，所以取{" "}
+          <code>span:last-of-type</code> 或整段 p 的 <code>text</code> 再配正则。
+        </p>
+
+        <h5>10. 调试建议</h5>
         <ul>
           <li>先点“抓取 HTML”，在预览里搜索标题/番号附近的标签结构，再写选择器</li>
           <li>列表字段只在“当前条目”内查找；详情字段在整页查找</li>
