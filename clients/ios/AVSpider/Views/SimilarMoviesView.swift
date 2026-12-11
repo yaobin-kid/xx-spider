@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// 相似影片板块：按番号把不同采集源上的同一部影片聚在一起。
-/// 长按卡片进入选择模式（类似相册多选），此时点击卡片只切换选中，不进入详情。
+/// 长按卡片进入选择模式（可长按后直接拖动连续圈选），选择模式下按住滑动即可快速多选。
 struct SimilarMoviesView: View {
     @EnvironmentObject var api: APIClient
     @Environment(\.dismiss) private var dismiss
@@ -16,6 +16,12 @@ struct SimilarMoviesView: View {
     @State private var deleting = false
     @State private var toastMessage: String?
     @State private var path: [Int] = []
+    /// 卡片在内容坐标系里的位置，用于“滑动选择”判断手指落在哪张卡片上
+    @State private var cardFrames: [Int: CGRect] = [:]
+    /// 本次拖动是选中(true)还是取消选中(false)，nil 表示还没开始拖
+    @State private var dragSelectMode: Bool?
+
+    private let cardSpace = "similarBoard"
 
     private let columns = [
         GridItem(.flexible(), spacing: 10),
@@ -45,6 +51,10 @@ struct SimilarMoviesView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .padding(.bottom, selecting ? 76 : 0)
+                    .coordinateSpace(name: cardSpace)
+                    .onPreferenceChange(CardFrameKey.self) { cardFrames = $0 }
+                    .simultaneousGesture(longPressDragGesture)
+                    .simultaneousGesture(dragSelectGesture)
                 }
             }
             .refreshable { await reload(forceRefresh: true) }
@@ -148,8 +158,8 @@ struct SimilarMoviesView: View {
         )
     }
 
-    /// 普通模式：点卡片进详情、长按进入选择模式；
-    /// 选择模式：点卡片只切换选中，像相册一样连续多选。
+    /// 普通模式：点卡片进详情，长按后直接拖动即可连续圈选；
+    /// 选择模式：点卡片切换选中，按住滑动可快速连续选中/取消。
     @ViewBuilder
     private func card(_ movie: MovieSummary) -> some View {
         if selecting {
@@ -164,15 +174,6 @@ struct SimilarMoviesView: View {
                 cardBody(movie)
             }
             .buttonStyle(.plain)
-            .highPriorityGesture(
-                LongPressGesture(minimumDuration: 0.35).onEnded { _ in
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        selecting = true
-                        selectedIds = [movie.id]
-                    }
-                }
-            )
         }
     }
 
@@ -225,6 +226,69 @@ struct SimilarMoviesView: View {
                     lineWidth: selectedIds.contains(movie.id) ? 2 : 1
                 )
         )
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: CardFrameKey.self,
+                    value: [movie.id: proxy.frame(in: .named(cardSpace))]
+                )
+            }
+        )
+    }
+
+    // MARK: - 滑动选择
+
+    /// 长按后不松手继续拖动：直接进入选择模式并一路圈选
+    private var longPressDragGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.3)
+            .sequenced(
+                before: DragGesture(minimumDistance: 0, coordinateSpace: .named(cardSpace))
+            )
+            .onChanged { value in
+                guard case .second(true, let drag?) = value else { return }
+                if !selecting {
+                    guard let id = movieId(at: drag.location) else { return }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        selecting = true
+                        selectedIds = [id]
+                    }
+                    dragSelectMode = true
+                    return
+                }
+                applyDrag(at: drag.location)
+            }
+            .onEnded { _ in dragSelectMode = nil }
+    }
+
+    /// 选择模式下按住滑动：划过即选中（从已选卡片起滑则划过去是取消选中）
+    private var dragSelectGesture: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(cardSpace))
+            .onChanged { value in
+                guard selecting else { return }
+                applyDrag(at: value.location)
+            }
+            .onEnded { _ in dragSelectMode = nil }
+    }
+
+    private func movieId(at point: CGPoint) -> Int? {
+        cardFrames.first(where: { $0.value.contains(point) })?.key
+    }
+
+    private func applyDrag(at point: CGPoint) {
+        guard let id = movieId(at: point) else { return }
+        if dragSelectMode == nil {
+            // 第一张卡片决定本次是“选中”还是“取消选中”，与相册一致
+            dragSelectMode = !selectedIds.contains(id)
+        }
+        guard let mode = dragSelectMode else { return }
+        if mode, !selectedIds.contains(id) {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.easeInOut(duration: 0.12)) { selectedIds.insert(id) }
+        } else if !mode, selectedIds.contains(id) {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.easeInOut(duration: 0.12)) { selectedIds.remove(id) }
+        }
     }
 
     private var emptyState: some View {
@@ -334,6 +398,7 @@ struct SimilarMoviesView: View {
 
     private func reload(forceRefresh: Bool = false) async {
         loading = true
+        cardFrames = [:]
         do {
             async let groupsTask = api.fetchSimilarGroups(forceRefresh: forceRefresh)
             async let sourcesTask = api.fetchSources(forceRefresh: forceRefresh)
@@ -357,6 +422,15 @@ struct SimilarMoviesView: View {
                 withAnimation(.easeIn(duration: 0.2)) { toastMessage = nil }
             }
         }
+    }
+}
+
+/// 记录每张卡片在内容坐标系中的位置，滑动选择时据此判断手指下的影片。
+private struct CardFrameKey: PreferenceKey {
+    static var defaultValue: [Int: CGRect] = [:]
+
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
