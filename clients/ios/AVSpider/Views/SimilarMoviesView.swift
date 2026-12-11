@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 相似影片板块：按番号把不同采集源上的同一部影片聚在一起。
-/// 长按任意卡片进入选择模式，可多选后批量删除。
+/// 卡片左上角直接勾选，勾完点底部删除即可，无需先进详情。
 struct SimilarMoviesView: View {
     @EnvironmentObject var api: APIClient
     @Environment(\.dismiss) private var dismiss
@@ -9,7 +9,6 @@ struct SimilarMoviesView: View {
     @State private var groups: [SimilarGroup] = []
     @State private var sourceNames: [String: String] = [:]
     @State private var loading = false
-    @State private var selecting = false
     @State private var selectedIds: Set<Int> = []
     @State private var confirmDelete = false
     @State private var deleting = false
@@ -43,12 +42,12 @@ struct SimilarMoviesView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
-                    .padding(.bottom, selecting ? 72 : 0)
+                    .padding(.bottom, selectedIds.isEmpty ? 0 : 76)
                 }
             }
             .refreshable { await reload(forceRefresh: true) }
 
-            if selecting {
+            if !selectedIds.isEmpty {
                 selectionBar
             }
         }
@@ -60,10 +59,9 @@ struct SimilarMoviesView: View {
                     .font(.footnote.weight(.semibold))
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if selecting {
-                    Button("退出") { exitSelection() }
-                        .font(.footnote.weight(.semibold))
-                }
+                Button(allSelected ? "取消全选" : "全选") { toggleSelectAll() }
+                    .font(.footnote.weight(.semibold))
+                    .disabled(allMovieIds.isEmpty)
             }
         }
         .navigationDestination(for: Int.self) { movieId in
@@ -141,23 +139,24 @@ struct SimilarMoviesView: View {
         )
     }
 
-    @ViewBuilder
+    /// 卡片：点主体进详情，点左上角勾选框直接多选，勾完即可批量删除
     private func card(_ movie: MovieSummary) -> some View {
-        if selecting {
-            Button {
-                toggle(movie.id)
-            } label: {
-                cardBody(movie)
-            }
-            .buttonStyle(.plain)
-        } else {
+        ZStack(alignment: .topLeading) {
             NavigationLink(value: movie.id) {
                 cardBody(movie)
             }
             .buttonStyle(.plain)
-            .onLongPressGesture(minimumDuration: 0.4) {
-                enterSelection(with: movie.id)
+
+            Button {
+                toggle(movie.id)
+            } label: {
+                Image(systemName: selectedIds.contains(movie.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(selectedIds.contains(movie.id) ? Color.blue : Color.white)
+                    .background(Circle().fill(Color.black.opacity(0.5)))
             }
+            .buttonStyle(.plain)
+            .padding(7)
         }
     }
 
@@ -171,15 +170,6 @@ struct SimilarMoviesView: View {
                     SimilarCoverThumb(movieId: movie.id)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .topLeading) {
-                    if selecting {
-                        Image(systemName: selectedIds.contains(movie.id) ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(selectedIds.contains(movie.id) ? Color.blue : Color.white)
-                            .background(Circle().fill(Color.black.opacity(0.45)))
-                            .padding(5)
-                    }
-                }
 
             Text(movie.code.isEmpty ? movie.title : movie.code)
                 .font(.caption.weight(.semibold))
@@ -203,10 +193,10 @@ struct SimilarMoviesView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10)
                 .stroke(
-                    selecting && selectedIds.contains(movie.id)
+                    selectedIds.contains(movie.id)
                         ? Color.blue.opacity(0.9)
                         : Color.white.opacity(0.06),
-                    lineWidth: selecting && selectedIds.contains(movie.id) ? 2 : 1
+                    lineWidth: selectedIds.contains(movie.id) ? 2 : 1
                 )
         )
     }
@@ -232,14 +222,14 @@ struct SimilarMoviesView: View {
         .padding(.horizontal, 32)
     }
 
-    // MARK: - 选择模式
+    // MARK: - 选择与删除
 
     private var selectionBar: some View {
         HStack(spacing: 14) {
             Text("已选 \(selectedIds.count) 部")
                 .font(.footnote.weight(.semibold))
             Spacer()
-            Button(allSelected ? "取消全选" : "全选") { toggleSelectAll() }
+            Button("清空") { selectedIds.removeAll() }
                 .font(.footnote.weight(.semibold))
                 .buttonStyle(.plain)
             Button(role: .destructive) {
@@ -247,10 +237,10 @@ struct SimilarMoviesView: View {
             } label: {
                 Text(deleting ? "删除中…" : "删除")
                     .font(.footnote.weight(.bold))
-                    .foregroundStyle(selectedIds.isEmpty ? Color.secondary : Color.red)
+                    .foregroundStyle(deleting ? Color.secondary : Color.red)
             }
             .buttonStyle(.plain)
-            .disabled(selectedIds.isEmpty || deleting)
+            .disabled(deleting)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -283,17 +273,6 @@ struct SimilarMoviesView: View {
         }
     }
 
-    private func enterSelection(with id: Int) {
-        guard !selecting else { return }
-        selecting = true
-        selectedIds = [id]
-    }
-
-    private func exitSelection() {
-        selecting = false
-        selectedIds.removeAll()
-    }
-
     private func deleteSelected() async {
         let ids = Array(selectedIds)
         guard !ids.isEmpty else { return }
@@ -307,7 +286,7 @@ struct SimilarMoviesView: View {
             }
         }
         deleting = false
-        exitSelection()
+        selectedIds.removeAll()
         await reload(forceRefresh: true)
         if failed == 0 {
             showToast("已删除 \(ids.count) 部影片")
