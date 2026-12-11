@@ -472,11 +472,41 @@ def test_clear_custom_source_movies(test_client: TestClient) -> None:
     assert cleared.json()["deleted"] == 1
     assert test_client.get(query, headers=headers).json()["total"] == 0
 
-    # 已物理删除的条目留有墓碑，重新采集时会被跳过，避免“删了又回来”
+    # “清空数据”是彻底物理清理（含墓碑），重新采集可以正常入库
     again = test_client.post("/api/scrape/run", json=payload, headers=headers)
     assert again.status_code == 200
-    assert again.json()["savedCount"] == 0
-    assert again.json()["skippedCount"] == 1
+    assert again.json()["savedCount"] == 1
+    assert test_client.get(query, headers=headers).json()["total"] == 1
+
+
+def test_delete_custom_source_removes_collected_movies(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "待删除源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    source_id = created.json()["id"]
+    payload = {
+        "sourceId": source_id,
+        "action": "list",
+        "page": 1,
+        "pages": 1,
+        "skipExisting": True,
+        "fetchDetails": True,
+    }
+    assert test_client.post("/api/scrape/run", json=payload, headers=headers).status_code == 200
+    query = f"/api/movies?sourceId={source_id}"
+    assert test_client.get(query, headers=headers).json()["total"] == 1
+
+    deleted = test_client.delete(f"/api/custom-sources/{source_id}", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["deletedMovies"] == 1
+    # 采集源删除后，它采集的影片也必须一起物理删除
+    assert test_client.get(query, headers=headers).json()["total"] == 0
+    assert test_client.get("/api/movies", headers=headers).json()["total"] == 0
 
 
 def test_srcset_and_lazy_image_pick_best_url() -> None:

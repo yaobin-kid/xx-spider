@@ -1115,8 +1115,14 @@ class MovieService:
             self.storage.delete_file(rel_path)
         return True
 
-    async def delete_movies_by_source(self, source_id: str) -> int:
-        """Delete every movie of one source and its local files (physical delete)."""
+    async def delete_movies_by_source(
+        self, source_id: str, *, keep_tombstones: bool = False
+    ) -> int:
+        """Delete every movie of one source and its local files (physical delete).
+
+        keep_tombstones=True 时保留墓碑（防止再次采集回来）；
+        默认 False 表示“清空数据”式彻底清理，连墓碑一起删除，之后可以重新采集入库。
+        """
         with self.db.session() as conn:
             rows = conn.execute(
                 "SELECT id, external_id, title, cover_local_path, detail_local_path "
@@ -1131,16 +1137,19 @@ class MovieService:
                 (source_id,),
             ).fetchall()
             conn.execute("DELETE FROM movies WHERE source_id = ?", (source_id,))
-            now = utc_now_iso()
-            conn.executemany(
-                """
-                INSERT INTO deleted_movies (source_id, external_id, title, deleted_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(source_id, external_id) DO UPDATE SET
-                    title = excluded.title, deleted_at = excluded.deleted_at
-                """,
-                [(source_id, r["external_id"], r["title"] or "", now) for r in rows],
-            )
+            if keep_tombstones:
+                now = utc_now_iso()
+                conn.executemany(
+                    """
+                    INSERT INTO deleted_movies (source_id, external_id, title, deleted_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(source_id, external_id) DO UPDATE SET
+                        title = excluded.title, deleted_at = excluded.deleted_at
+                    """,
+                    [(source_id, r["external_id"], r["title"] or "", now) for r in rows],
+                )
+            else:
+                conn.execute("DELETE FROM deleted_movies WHERE source_id = ?", (source_id,))
         for rel_path in [
             *[r["cover_local_path"] for r in rows],
             *[r["detail_local_path"] for r in rows],

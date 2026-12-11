@@ -788,9 +788,9 @@ struct MovieDetailView: View {
         if !similar.isEmpty {
             sectionBlock(title: "相似影片（\(similar.count)）") {
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
                     alignment: .leading,
-                    spacing: 12
+                    spacing: 14
                 ) {
                     ForEach(similar) { movie in
                         // 复用列表页注册在 NavigationStack 上的 Int 目的地
@@ -800,6 +800,7 @@ struct MovieDetailView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.top, 2)
             }
         }
     }
@@ -997,7 +998,7 @@ private struct SimilarMovieCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topLeading) {
                 Color.white.opacity(0.06)
 
@@ -1022,7 +1023,7 @@ private struct SimilarMovieCard: View {
                     .padding(6)
             }
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
 
             Text(movie.code.isEmpty ? movie.title : movie.code)
                 .font(.caption.weight(.semibold))
@@ -1035,7 +1036,14 @@ private struct SimilarMovieCard: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
         }
+        .padding(7)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
         .task(id: movie.id) {
             if let cached = CoverImageCache.shared.image(for: movie.id) {
                 image = cached

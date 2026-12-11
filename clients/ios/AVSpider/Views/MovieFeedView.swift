@@ -377,7 +377,6 @@ struct MovieFeedView: View {
     @State private var toastMessage: String?
     @State private var detailPath: [Int] = []
     @State private var didInitialLoad = false
-    @State private var filtersVisible = true
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -390,75 +389,9 @@ struct MovieFeedView: View {
                 Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    if filtersVisible {
-                        VStack(alignment: .leading, spacing: 7) {
-                            HStack(spacing: 8) {
-                                Text("筛选")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.secondary)
-                                if hasActiveFilter {
-                                    Button("重置") { resetFilters() }
-                                        .font(.caption2.weight(.semibold))
-                                        .buttonStyle(.plain)
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                                Spacer()
-                            }
-
-                            filterRow("观看") {
-                                filterChip(title: "全部", active: viewedFilter == "all") {
-                                    viewedFilter = "all"
-                                }
-                                filterChip(title: "未看", active: viewedFilter == "unviewed") {
-                                    viewedFilter = "unviewed"
-                                }
-                                filterChip(title: "已看", active: viewedFilter == "viewed") {
-                                    viewedFilter = "viewed"
-                                }
-                            }
-
-                            filterRow("队列") {
-                                filterChip(title: "全部", active: queuedFilter == "all") {
-                                    queuedFilter = "all"
-                                }
-                                filterChip(title: "已入队", active: queuedFilter == "yes") {
-                                    queuedFilter = "yes"
-                                }
-                                filterChip(title: "未入队", active: queuedFilter == "no") {
-                                    queuedFilter = "no"
-                                }
-                            }
-
-                            filterRow("来源") {
-                                filterChip(title: "全部源", active: selectedSource == nil) {
-                                    selectedSource = nil
-                                }
-                                ForEach(sources) { src in
-                                    filterChip(title: src.name, active: selectedSource == src.id) {
-                                        selectedSource = src.id
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color(red: 0.06, green: 0.07, blue: 0.1))
-                        .overlay(alignment: .bottom) {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.06))
-                                .frame(height: 1)
-                        }
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-
                     ScrollView {
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: FeedScrollOffsetKey.self,
-                                value: proxy.frame(in: .named("movieFeedScroll")).minY
-                            )
-                        }
-                        .frame(height: 0)
+                        // 筛选栏跟随内容滚动：在顶部时可见，往下滑自然移出屏幕，不占固定区域
+                        filterBar
 
                         if movies.isEmpty && !loading {
                             VStack(spacing: 12) {
@@ -509,15 +442,6 @@ struct MovieFeedView: View {
                         }
                     }
                     .refreshable { await reload(forceRefresh: true) }
-                    .coordinateSpace(name: "movieFeedScroll")
-                    .onPreferenceChange(FeedScrollOffsetKey.self) { offset in
-                        // 下滑浏览时收起筛选栏，回到顶部再显示（带迟滞，避免抖动）
-                        if offset > -24, !filtersVisible {
-                            withAnimation(.easeOut(duration: 0.18)) { filtersVisible = true }
-                        } else if offset < -72, filtersVisible {
-                            withAnimation(.easeOut(duration: 0.18)) { filtersVisible = false }
-                        }
-                    }
                 }
 
                 if let toastMessage {
@@ -584,6 +508,67 @@ struct MovieFeedView: View {
                 didInitialLoad = true
                 await reload()
             }
+        }
+    }
+
+    /// 首页筛选栏，作为滚动内容的第一块，随页面滚动自然隐藏。
+    private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("筛选")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
+                if hasActiveFilter {
+                    Button("重置") { resetFilters() }
+                        .font(.caption2.weight(.semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                }
+                Spacer()
+            }
+
+            filterRow("观看") {
+                filterChip(title: "全部", active: viewedFilter == "all") {
+                    viewedFilter = "all"
+                }
+                filterChip(title: "未看", active: viewedFilter == "unviewed") {
+                    viewedFilter = "unviewed"
+                }
+                filterChip(title: "已看", active: viewedFilter == "viewed") {
+                    viewedFilter = "viewed"
+                }
+            }
+
+            filterRow("队列") {
+                filterChip(title: "全部", active: queuedFilter == "all") {
+                    queuedFilter = "all"
+                }
+                filterChip(title: "已入队", active: queuedFilter == "yes") {
+                    queuedFilter = "yes"
+                }
+                filterChip(title: "未入队", active: queuedFilter == "no") {
+                    queuedFilter = "no"
+                }
+            }
+
+            filterRow("来源") {
+                filterChip(title: "全部源", active: selectedSource == nil) {
+                    selectedSource = nil
+                }
+                ForEach(sources) { src in
+                    filterChip(title: src.name, active: selectedSource == src.id) {
+                        selectedSource = src.id
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(red: 0.06, green: 0.07, blue: 0.1))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.06))
+                .frame(height: 1)
         }
     }
 
@@ -762,14 +747,5 @@ struct MovieFeedView: View {
             showToast(error.localizedDescription)
         }
         scraping = false
-    }
-}
-
-/// 首页滚动偏移，用于在向下浏览时自动收起筛选栏。
-private struct FeedScrollOffsetKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }

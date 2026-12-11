@@ -62,17 +62,19 @@ def update_custom_source(
 
 
 @router.delete("/custom-sources/{source_id}")
-def delete_custom_source(
+async def delete_custom_source(
     source_id: str,
     _: UserInfo = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
-) -> dict[str, bool]:
+) -> dict[str, object]:
     if not source_id.startswith("custom_"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    # 先物理删除该源已采集的影片、磁力、剧照文件与封面/详情快照，再删采集源本身
+    deleted_movies = await container.movies.delete_movies_by_source(source_id)
     deleted = container.custom_scraper.delete_source(source_id)
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="采集源不存在")
-    return {"ok": True}
+    return {"ok": True, "deletedMovies": deleted_movies}
 
 
 @router.delete("/custom-sources/{source_id}/movies")
