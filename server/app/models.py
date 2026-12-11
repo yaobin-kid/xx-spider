@@ -95,6 +95,21 @@ class SimilarMoviesResponse(BaseModel):
     items: list[SimilarMovieOut] = Field(default_factory=list)
 
 
+class SimilarGroupOut(BaseModel):
+    """一组相似影片（当前按归一化番号分组，跨采集源）。"""
+
+    key: str
+    matchType: str = "code"
+    code: str = ""
+    title: str = ""
+    items: list[MovieSummaryOut] = Field(default_factory=list)
+
+
+class SimilarGroupsResponse(BaseModel):
+    groups: list[SimilarGroupOut] = Field(default_factory=list)
+    total: int = 0
+
+
 class MarkViewedRequest(BaseModel):
     viewed: bool = True
 

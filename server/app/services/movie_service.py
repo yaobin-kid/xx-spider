@@ -22,6 +22,8 @@ from ..models import (
     MovieDetailOut,
     MovieListResponse,
     MovieSummaryOut,
+    SimilarGroupOut,
+    SimilarGroupsResponse,
     SimilarMovieOut,
     SimilarMoviesResponse,
 )
@@ -405,6 +407,79 @@ class MovieService:
                 )
             )
         return SimilarMoviesResponse(items=items)
+
+    def list_similar_groups(
+        self, *, limit_groups: int = 40, min_size: int = 2
+    ) -> SimilarGroupsResponse:
+        """把同一番号（不同采集源）的影片聚成组，供客户端“相似影片”板块浏览。"""
+        limit_groups = max(1, min(limit_groups, 100))
+        min_size = max(2, min_size)
+        with self.db.session() as conn:
+            rows = conn.execute(
+                "SELECT id, source_id, external_id, code, title, updated_at "
+                "FROM movies ORDER BY updated_at DESC LIMIT 5000"
+            ).fetchall()
+
+        buckets: dict[str, list[Any]] = {}
+        for row in rows:
+            key = normalize_code(row["code"] or row["external_id"] or "")
+            if len(key) < 3:
+                continue
+            buckets.setdefault(key, []).append(row)
+
+        picked = [(k, members) for k, members in buckets.items() if len(members) >= min_size]
+        picked.sort(
+            key=lambda item: max(str(r["updated_at"] or "") for r in item[1]), reverse=True
+        )
+        picked = picked[:limit_groups]
+        if not picked:
+            return SimilarGroupsResponse(groups=[], total=0)
+
+        ids = [int(r["id"]) for _, members in picked for r in members]
+        placeholders = ",".join("?" for _ in ids)
+        with self.db.session() as conn:
+            summary_rows = conn.execute(
+                f"""
+                SELECT m.*,
+                       COUNT(mg.id) AS magnet_count,
+                       (
+                           SELECT mg2.id FROM magnets mg2
+                           WHERE mg2.movie_id = m.id
+                           ORDER BY mg2.size_bytes DESC, mg2.id ASC
+                           LIMIT 1
+                       ) AS best_magnet_id
+                FROM movies m
+                LEFT JOIN magnets mg ON mg.movie_id = m.id
+                WHERE m.id IN ({placeholders})
+                GROUP BY m.id
+                """,
+                ids,
+            ).fetchall()
+        by_id = {int(r["id"]): r for r in summary_rows}
+
+        groups: list[SimilarGroupOut] = []
+        for key, members in picked:
+            items: list[MovieSummaryOut] = []
+            for member in members:
+                row = by_id.get(int(member["id"]))
+                if row is None:
+                    continue
+                items.append(
+                    self._row_to_summary(row, int(row["magnet_count"]), row["best_magnet_id"])
+                )
+            if len(items) < min_size:
+                continue
+            first = members[0]
+            groups.append(
+                SimilarGroupOut(
+                    key=key,
+                    matchType="code",
+                    code=str(first["code"] or key),
+                    title=str(first["title"] or ""),
+                    items=items,
+                )
+            )
+        return SimilarGroupsResponse(groups=groups, total=len(groups))
 
     def mark_viewed(self, movie_id: int, viewed: bool = True) -> MovieSummaryOut | None:
         with self.db.session() as conn:

@@ -15,6 +15,7 @@ from ..models import (
     MovieDetailOut,
     MovieListResponse,
     MovieSummaryOut,
+    SimilarGroupsResponse,
     SimilarMoviesResponse,
     UserInfo,
 )
@@ -53,6 +54,20 @@ def list_movies(
         page=page,
         size=size,
     )
+
+
+@router.get("/movies/similar-groups", response_model=SimilarGroupsResponse)
+def list_similar_groups(
+    limit: int = Query(default=40, ge=1, le=100),
+    minSize: int = Query(default=2, ge=2, le=10),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> SimilarGroupsResponse:
+    """相似影片板块：把同番号（多为不同采集源）的影片聚成组。
+
+    必须注册在 /movies/{movie_id} 之前，否则会被当成 movie_id 解析。
+    """
+    return container.movies.list_similar_groups(limit_groups=limit, min_size=minSize)
 
 
 @router.get("/movies/{movie_id}", response_model=MovieDetailOut)

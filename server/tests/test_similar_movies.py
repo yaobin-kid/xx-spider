@@ -149,3 +149,56 @@ def test_similar_movies_empty_and_not_found(test_client: TestClient) -> None:
 
     missing = test_client.get("/api/movies/999999/similar", headers=headers)
     assert missing.status_code == 404
+
+
+def test_similar_groups_group_same_code_across_sources(test_client: TestClient) -> None:
+    headers = _login(test_client)
+
+    a1 = _ingest(
+        test_client,
+        headers,
+        {
+            "sourceId": "platform_a",
+            "externalId": "ga1",
+            "title": "都市物語 第一章",
+            "code": "ABC-123",
+            "studio": "星光映像",
+            "detailUrl": "https://a.example/detail/ga1",
+        },
+    )
+    b1 = _ingest(
+        test_client,
+        headers,
+        {
+            "sourceId": "platform_b",
+            "externalId": "gb1",
+            "title": "都市物語 第一章（平台B）",
+            "code": "abc 123",
+            "detailUrl": "https://b.example/detail/gb1",
+        },
+    )
+    solo = _ingest(
+        test_client,
+        headers,
+        {
+            "sourceId": "platform_b",
+            "externalId": "gb2",
+            "title": "孤零零的影片",
+            "code": "QQQ-000",
+            "detailUrl": "https://b.example/detail/gb2",
+        },
+    )
+
+    resp = test_client.get("/api/movies/similar-groups?limit=10", headers=headers)
+    assert resp.status_code == 200, resp.text
+    groups = resp.json()["groups"]
+    assert len(groups) == 1
+
+    group = groups[0]
+    assert group["matchType"] == "code"
+    ids = [item["id"] for item in group["items"]]
+    assert sorted(ids) == sorted([a1, b1])
+    assert solo not in ids
+    # 卡片需要渲染数据源信息
+    assert {item["sourceId"] for item in group["items"]} == {"platform_a", "platform_b"}
+    assert all("coverUrl" in item and "title" in item for item in group["items"])

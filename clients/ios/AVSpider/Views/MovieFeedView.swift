@@ -377,6 +377,7 @@ struct MovieFeedView: View {
     @State private var toastMessage: String?
     @State private var detailPath: [Int] = []
     @State private var didInitialLoad = false
+    @State private var showSimilarBoard = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -489,10 +490,18 @@ struct MovieFeedView: View {
                 }
             }
             .navigationDestination(for: Int.self) { movieId in
-                MovieDetailView(movieId: movieId, onUpdated: {
-                    // 详情页会异步标记“已看”，返回列表时只刷新已加载的页，不要重置分页
-                    Task { await refreshLoadedPages() }
-                })
+                MovieDetailView(
+                    movieId: movieId,
+                    onUpdated: {
+                        // 详情页会异步标记“已看”，返回列表时只刷新已加载的页，不要重置分页
+                        Task { await refreshLoadedPages() }
+                    },
+                    onOpenSimilar: { nextId in
+                        // 用新详情替换当前详情页，避免一路点相似影片堆积多层
+                        guard !detailPath.isEmpty else { return }
+                        detailPath = Array(detailPath.dropLast()) + [nextId]
+                    }
+                )
             }
             .sheet(item: $pickerMovie) { movie in
                 MagnetPickerSheet(movie: movie) { task in
@@ -500,6 +509,10 @@ struct MovieFeedView: View {
                     Task { await reload(forceRefresh: true) }
                 }
                 .environmentObject(api)
+            }
+            .sheet(isPresented: $showSimilarBoard) {
+                SimilarMoviesView()
+                    .environmentObject(api)
             }
             .task {
                 // 从详情页返回时 .task 可能重新执行，这里保证只在首次进入时加载，
@@ -525,6 +538,19 @@ struct MovieFeedView: View {
                         .foregroundStyle(Color.accentColor)
                 }
                 Spacer()
+
+                // 相似影片板块：按番号聚合多个采集源的同一部影片
+                Button {
+                    showSimilarBoard = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.on.square")
+                        Text("相似影片")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
             }
 
             filterRow("观看") {

@@ -229,12 +229,29 @@ final class APIClient: ObservableObject {
         return resp.items
     }
 
+    /// 相似影片板块：同番号（通常来自不同采集源）分组
+    func fetchSimilarGroups(
+        limit: Int = 40,
+        forceRefresh: Bool = false
+    ) async throws -> [SimilarGroup] {
+        let path = "/api/movies/similar-groups?limit=\(limit)"
+        let resp: SimilarGroupsResponse = try await requestJSON(
+            path: path,
+            cacheKey: "similar-groups",
+            ttl: 120,
+            forceRefresh: forceRefresh
+        )
+        return resp.groups
+    }
+
     func deleteMovie(id: Int) async throws {
         var req = try makeRequest(path: "/api/movies/\(id)", method: "DELETE")
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp, data: data)
         CoverImageCache.shared.remove(movieId: id)
         ResponseCache.shared.remove(key: "movie-detail-\(id)")
+        ResponseCache.shared.remove(key: "similar-groups")
+        ResponseCache.shared.remove(key: "similar-movies-\(id)")
     }
 
     private func markMovieViewed(id: Int) async throws {

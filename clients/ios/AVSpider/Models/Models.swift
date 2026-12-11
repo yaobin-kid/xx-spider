@@ -83,6 +83,22 @@ struct SimilarMoviesResponse: Codable {
     let items: [SimilarMovie]
 }
 
+/// 相似影片分组：同一番号在多个采集源上的副本聚合
+struct SimilarGroup: Codable, Identifiable {
+    let key: String
+    let matchType: String
+    let code: String
+    let title: String
+    let items: [MovieSummary]
+
+    var id: String { key }
+}
+
+struct SimilarGroupsResponse: Codable {
+    let groups: [SimilarGroup]
+    let total: Int
+}
+
 struct MovieDetail: Codable {
     let id: Int
     let sourceId: String

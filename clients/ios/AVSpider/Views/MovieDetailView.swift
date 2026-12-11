@@ -421,6 +421,8 @@ struct MovieDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let movieId: Int
     var onUpdated: (() -> Void)? = nil
+    /// 点击相似影片时的打开方式；由外部传入“替换当前页”的实现，避免详情层层嵌套
+    var onOpenSimilar: ((Int) -> Void)? = nil
 
     @State private var detail: MovieDetail?
     @State private var coverImage: UIImage?
@@ -535,7 +537,8 @@ struct MovieDetailView: View {
         } message: {
             Text("本地封面、剧照、详情和下载记录会一并删除，下载器中的任务不受影响。")
         }
-        .task { await loadDetail() }
+        // 用 id 驱动：点击相似影片时是“替换当前详情”，视图可能被复用，需要按新 id 重新加载
+        .task(id: movieId) { await loadDetail() }
         .fullScreenCover(item: $viewerTarget) { target in
             DetailImageViewerScreen(
                 movieId: movieId,
@@ -793,11 +796,20 @@ struct MovieDetailView: View {
                     spacing: 14
                 ) {
                     ForEach(similar) { movie in
-                        // 复用列表页注册在 NavigationStack 上的 Int 目的地
-                        NavigationLink(value: movie.id) {
-                            SimilarMovieCard(movie: movie)
+                        if let onOpenSimilar {
+                            // 由外部用“替换当前详情”的方式打开，避免相似影片层层嵌套
+                            Button {
+                                onOpenSimilar(movie.id)
+                            } label: {
+                                SimilarMovieCard(movie: movie)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            NavigationLink(value: movie.id) {
+                                SimilarMovieCard(movie: movie)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.top, 2)
@@ -932,6 +944,11 @@ struct MovieDetailView: View {
     }
 
     private func loadDetail() async {
+        // 点击相似影片时是替换当前详情页，先清空上一部的数据，避免闪现旧内容
+        detail = nil
+        coverImage = nil
+        similar = []
+        sourceName = ""
         do {
             async let detailTask = api.fetchMovieDetail(id: movieId, markViewed: true)
             async let coverTask = api.fetchCoverImage(movieId: movieId)
