@@ -269,6 +269,13 @@ class MovieService:
 
     def _is_existing_complete(self, source_id: str, external_id: str) -> bool:
         with self.db.session() as conn:
+            # 已删除的条目也算“存在”，否则会被重新采集入库
+            tombstone = conn.execute(
+                "SELECT 1 FROM deleted_movies WHERE source_id = ? AND external_id = ?",
+                (source_id, external_id),
+            ).fetchone()
+            if tombstone:
+                return True
             row = conn.execute(
                 """
                 SELECT m.id, COUNT(mg.id) AS mag_cnt
@@ -926,10 +933,11 @@ class MovieService:
         return [{"id": k, "name": v} for k, v in seen.items()]
 
     async def delete_movie(self, movie_id: int) -> bool:
-        """Delete one movie and its local cover/detail/gallery files."""
+        """Delete one movie and its local cover/detail/gallery files (physical delete)."""
         with self.db.session() as conn:
             row = conn.execute(
-                "SELECT cover_local_path, detail_local_path FROM movies WHERE id = ?",
+                "SELECT source_id, external_id, title, cover_local_path, detail_local_path "
+                "FROM movies WHERE id = ?",
                 (movie_id,),
             ).fetchone()
             if not row:
@@ -938,6 +946,16 @@ class MovieService:
                 "SELECT local_path FROM movie_images WHERE movie_id = ?", (movie_id,)
             ).fetchall()
             conn.execute("DELETE FROM movies WHERE id = ?", (movie_id,))
+            # 留墓碑：记录已删除的 source+externalId，后续采集直接跳过
+            conn.execute(
+                """
+                INSERT INTO deleted_movies (source_id, external_id, title, deleted_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(source_id, external_id) DO UPDATE SET
+                    title = excluded.title, deleted_at = excluded.deleted_at
+                """,
+                (row["source_id"], row["external_id"], row["title"] or "", utc_now_iso()),
+            )
         for rel_path in [
             row["cover_local_path"],
             row["detail_local_path"],
@@ -947,10 +965,11 @@ class MovieService:
         return True
 
     async def delete_movies_by_source(self, source_id: str) -> int:
-        """Delete every movie of one source (and its local files)."""
+        """Delete every movie of one source and its local files (physical delete)."""
         with self.db.session() as conn:
             rows = conn.execute(
-                "SELECT id, cover_local_path, detail_local_path FROM movies WHERE source_id = ?",
+                "SELECT id, external_id, title, cover_local_path, detail_local_path "
+                "FROM movies WHERE source_id = ?",
                 (source_id,),
             ).fetchall()
             if not rows:
@@ -961,6 +980,16 @@ class MovieService:
                 (source_id,),
             ).fetchall()
             conn.execute("DELETE FROM movies WHERE source_id = ?", (source_id,))
+            now = utc_now_iso()
+            conn.executemany(
+                """
+                INSERT INTO deleted_movies (source_id, external_id, title, deleted_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(source_id, external_id) DO UPDATE SET
+                    title = excluded.title, deleted_at = excluded.deleted_at
+                """,
+                [(source_id, r["external_id"], r["title"] or "", now) for r in rows],
+            )
         for rel_path in [
             *[r["cover_local_path"] for r in rows],
             *[r["detail_local_path"] for r in rows],

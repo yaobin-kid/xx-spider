@@ -472,10 +472,11 @@ def test_clear_custom_source_movies(test_client: TestClient) -> None:
     assert cleared.json()["deleted"] == 1
     assert test_client.get(query, headers=headers).json()["total"] == 0
 
-    # 清空后可以重新采集入库
+    # 已物理删除的条目留有墓碑，重新采集时会被跳过，避免“删了又回来”
     again = test_client.post("/api/scrape/run", json=payload, headers=headers)
     assert again.status_code == 200
-    assert again.json()["savedCount"] == 1
+    assert again.json()["savedCount"] == 0
+    assert again.json()["skippedCount"] == 1
 
 
 def test_srcset_and_lazy_image_pick_best_url() -> None:

@@ -473,6 +473,8 @@ class CustomScraperService:
     def delete_source(self, source_id: str) -> bool:
         with self.db.session() as conn:
             cursor = conn.execute("DELETE FROM custom_sources WHERE id = ?", (source_id,))
+            # 采集源都不存在了，墓碑也一并清掉，避免残留记录无限堆积
+            conn.execute("DELETE FROM deleted_movies WHERE source_id = ?", (source_id,))
         return cursor.rowcount > 0
 
     def ensure_definition(self, source_id: str) -> CustomSourceDefinition:

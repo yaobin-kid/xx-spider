@@ -490,6 +490,16 @@ struct MovieDetailView: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 36)
+                        .contentShape(Rectangle())
+                        // 内容区任意位置右滑即可返回，不用再从左边缘拉
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 40)
+                                .onEnded { value in
+                                    guard value.translation.width > 90,
+                                          abs(value.translation.height) < 80 else { return }
+                                    dismiss()
+                                }
+                        )
                     }
                 }
             } else {

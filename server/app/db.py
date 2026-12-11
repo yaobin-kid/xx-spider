@@ -126,6 +126,15 @@ CREATE TABLE IF NOT EXISTS custom_sources (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- 已物理删除影片的墓碑：采集时据此跳过，避免删掉的条目被再次采集入库
+CREATE TABLE IF NOT EXISTS deleted_movies (
+    source_id TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (source_id, external_id)
+);
 """
 
 MOVIE_MIGRATIONS = (

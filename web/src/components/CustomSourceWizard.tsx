@@ -525,6 +525,24 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     });
   };
 
+  /** 列表页已配置的字段（详情页留空时会自动沿用列表值）。 */
+  const listConfiguredKeys = new Set(
+    Object.entries(definition.list.fields || {})
+      .filter(([, rule]) => Boolean(rule?.selector?.trim()))
+      .map(([key]) => key)
+  );
+
+  /** 详情里和列表完全重复的字段：选择器与属性都一致，删掉也不会丢数据。 */
+  const duplicateDetailKeys = Object.keys(definition.detail.fields || {}).filter((key) => {
+    const listRule = definition.list.fields[key];
+    const detailRule = definition.detail.fields[key];
+    if (!listRule?.selector?.trim() || !detailRule?.selector?.trim()) return false;
+    return (
+      listRule.selector.trim() === detailRule.selector.trim() &&
+      (listRule.attr || "text") === (detailRule.attr || "text")
+    );
+  });
+
   const listUrl = () => {
     const cfg = definition.list;
     if (cfg.firstPageUrl) return cfg.firstPageUrl;
@@ -1033,11 +1051,39 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               </div>
             </div>
           </div>
+          <p className="muted" style={{ margin: "10px 0 4px", lineHeight: 1.6 }}>
+            详情页只填列表页拿不到的字段即可。番号、发行日期、封面等如果列表页已经采集到，
+            这里留空会自动沿用列表结果，不必重复配置。
+          </p>
+          {duplicateDetailKeys.length > 0 && (
+            <div className="ok-banner" style={{ marginBottom: 8 }}>
+              检测到 {duplicateDetailKeys.length} 个详情字段与列表页完全重复（{duplicateDetailKeys.join("、")}）。
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ marginLeft: 8 }}
+                onClick={() =>
+                  patch((d) => {
+                    for (const key of duplicateDetailKeys) {
+                      delete d.detail.fields[key];
+                    }
+                  })
+                }
+              >
+                一键清理重复字段
+              </button>
+            </div>
+          )}
           {DETAIL_FIELD_LABELS.map(({ key, label, multiple }) => {
             const rule = definition.detail.fields[key] || { ...EMPTY_RULE, multiple: Boolean(multiple) };
             return (
               <div className="rule-row" key={key}>
-                <label style={{ fontSize: 12, color: "var(--muted)" }}>{label}</label>
+                <label style={{ fontSize: 12, color: "var(--muted)" }}>
+                  {label}
+                  {listConfiguredKeys.has(key) && (
+                    <span style={{ marginLeft: 4, color: "var(--accent, #4c9aff)" }}>（列表页已配，可留空）</span>
+                  )}
+                </label>
                 <input
                   placeholder="CSS 选择器，如 .col-md-3.info p"
                   title="在整页查找；同级第 2 个相同标签用 :nth-of-type(2)"
