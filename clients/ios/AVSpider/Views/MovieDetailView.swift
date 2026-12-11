@@ -782,22 +782,23 @@ struct MovieDetailView: View {
         }
     }
 
-    /// 相似影片：同番号（同片不同源）优先，其次标题相似；点卡片直接进入对应详情。
+    /// 相似影片：同番号（同片不同源）优先，其次标题相似；每行 3 条，超出往下排列。
     @ViewBuilder
     private var similarSection: some View {
         if !similar.isEmpty {
             sectionBlock(title: "相似影片（\(similar.count)）") {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 10) {
-                        ForEach(similar) { movie in
-                            // 复用列表页注册在 NavigationStack 上的 Int 目的地
-                            NavigationLink(value: movie.id) {
-                                SimilarMovieCard(movie: movie)
-                            }
-                            .buttonStyle(.plain)
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                    alignment: .leading,
+                    spacing: 12
+                ) {
+                    ForEach(similar) { movie in
+                        // 复用列表页注册在 NavigationStack 上的 Int 目的地
+                        NavigationLink(value: movie.id) {
+                            SimilarMovieCard(movie: movie)
                         }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.vertical, 2)
                 }
             }
         }
@@ -998,22 +999,18 @@ private struct SimilarMovieCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             ZStack(alignment: .topLeading) {
-                Group {
-                    if let image {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Color.white.opacity(0.06)
-                            .overlay(
-                                Image(systemName: "photo")
-                                    .font(.title3)
-                                    .foregroundStyle(.secondary)
-                            )
-                    }
+                Color.white.opacity(0.06)
+
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(width: 104, height: 146)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
 
                 Text(matchLabel)
                     .font(.system(size: 10, weight: .bold))
@@ -1024,6 +1021,8 @@ private struct SimilarMovieCard: View {
                     .clipShape(Capsule())
                     .padding(6)
             }
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
 
             Text(movie.code.isEmpty ? movie.title : movie.code)
                 .font(.caption.weight(.semibold))
@@ -1036,7 +1035,7 @@ private struct SimilarMovieCard: View {
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
         }
-        .frame(width: 104, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: movie.id) {
             if let cached = CoverImageCache.shared.image(for: movie.id) {
                 image = cached
