@@ -49,6 +49,89 @@ def _login_headers(client: TestClient, username: str = "admin", password: str = 
     return {"Authorization": f"Bearer {token}"}
 
 
+CORE_LIST_HTML = """
+<html><body>
+  <div class="item">
+    <a class="title" href="http://mock.local/detail/EX-2026-001">EX-2026-001 标题一</a>
+    <img class="cover" src="http://mock.local/cover/001.png">
+  </div>
+  <div class="item">
+    <a class="title" href="http://mock.local/detail/EX-2026-002">EX-2026-002 标题二</a>
+    <img class="cover" src="http://mock.local/cover/002.png">
+  </div>
+  <div class="item">
+    <a class="title" href="http://mock.local/detail/EX-2026-003">EX-2026-003 标题三</a>
+    <img class="cover" src="http://mock.local/cover/003.png">
+  </div>
+</body></html>
+"""
+
+CORE_DETAIL_TEMPLATE = """
+<html><body>
+  <h1>{code} 标题</h1>
+  <p class="code">識別碼: {code}</p>
+  <div class="magnets">
+    <a href="magnet:?xt=urn:btih:{hash1}">磁力一.mp4</a>
+    <a href="magnet:?xt=urn:btih:{hash2}">磁力二.mp4</a>
+  </div>
+</body></html>
+"""
+
+
+def _core_source_definition() -> dict[str, Any]:
+    return {
+        "baseUrl": "http://mock.local",
+        "list": {
+            "urlTemplate": "http://mock.local/list/page/{page}",
+            "firstPageUrl": "http://mock.local/list",
+            "itemSelector": "div.item",
+            "fields": {
+                "detailUrl": {"selector": "a.title", "attr": "href"},
+                "title": {"selector": "a.title", "attr": "text"},
+                "coverUrl": {"selector": "img.cover", "attr": "src"},
+            },
+            "maxPages": 1,
+        },
+        "detail": {
+            "enabled": True,
+            "fields": {
+                "code": {"selector": "p.code", "attr": "text", "regex": "[:：]\\s*(\\S+)"},
+                "title": {"selector": "h1", "attr": "text"},
+            },
+        },
+        "network": {"useProxy": False, "useFlareSolverr": False, "retries": 0},
+        "behavior": {"minDelayMs": 0, "maxDelayMs": 0, "pageDelayMs": 0, "requestsPerMinute": 100},
+    }
+
+
+def _install_core_fake_fetch(client: TestClient) -> None:
+    """自定义采集源的页面与图片都走本地假数据，避免依赖内置采集插件。"""
+    scraper = client.app.state.container.custom_scraper
+
+    async def fake_fetch(url: str, **kwargs: Any) -> Any:
+        if "/list" in url:
+            text = CORE_LIST_HTML
+        elif "/detail/" in url:
+            code = url.rstrip("/").rsplit("/", 1)[-1]
+            text = CORE_DETAIL_TEMPLATE.format(
+                code=code,
+                hash1="A" * 40,
+                hash2="B" * 40,
+            )
+        else:
+            raise AssertionError(f"unexpected url: {url}")
+        if kwargs.get("with_meta"):
+            return text, 200, "text/html; charset=utf-8", url
+        return text
+
+    scraper._fetch_text = fake_fetch  # type: ignore[method-assign]
+
+    async def fake_fetch_bytes(url: str, **kwargs: Any) -> tuple[bytes, str]:
+        return b"\x89PNG\r\n\x1a\nfake-png", "image/png"
+
+    client.app.state.container.movies.network.fetch_bytes = fake_fetch_bytes  # type: ignore[method-assign]
+
+
 def test_auth_gate_hashing_and_logout_revocation(test_client: TestClient) -> None:
     # All business endpoints must reject unauthenticated requests with 401
     for method, path in (
@@ -145,10 +228,19 @@ def test_network_and_plugin_secrets_never_sent_to_clients(test_client: TestClien
 def test_scrape_persistence_cover_detail_and_download_dedup(test_client: TestClient) -> None:
     headers = _login_headers(test_client)
 
-    # 1. Run built-in example scraper
+    # 内置采集插件已移除，用自定义采集源 + 假数据验证采集入库链路
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "核心链路测试源", "enabled": True, "definition": _core_source_definition()},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    source_id = created.json()["id"]
+    _install_core_fake_fetch(test_client)
+
     scrape_res = test_client.post(
         "/api/scrape/run",
-        json={"sourceId": "site_example", "action": "list", "page": 1, "fetchDetails": True},
+        json={"sourceId": source_id, "action": "list", "page": 1, "fetchDetails": True},
         headers=headers,
     )
     assert scrape_res.status_code == 200
@@ -157,13 +249,13 @@ def test_scrape_persistence_cover_detail_and_download_dedup(test_client: TestCli
     # Re-run scrape -> incremental upsert should not create duplicate movies
     scrape_again = test_client.post(
         "/api/scrape/run",
-        json={"sourceId": "site_example", "action": "list", "page": 1, "fetchDetails": True},
+        json={"sourceId": source_id, "action": "list", "page": 1, "fetchDetails": True},
         headers=headers,
     )
     assert scrape_again.status_code == 200
 
     # 2. Query movie list & search
-    list_res = test_client.get("/api/movies?sourceId=site_example", headers=headers)
+    list_res = test_client.get(f"/api/movies?sourceId={source_id}", headers=headers)
     assert list_res.status_code == 200
     assert list_res.json()["total"] == 3
 

@@ -131,7 +131,11 @@ export function App() {
   };
 
   const handleScrape = async () => {
-    const targetSource = sourceFilter || sources[0]?.id || "javdb";
+    const targetSource = sourceFilter || sources[0]?.id || "";
+    if (!targetSource) {
+      showToast("请先在「采集源」里创建自定义采集源");
+      return;
+    }
     setScraping(true);
     setScrapeResult(null);
     try {

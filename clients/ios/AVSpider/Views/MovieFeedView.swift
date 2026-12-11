@@ -653,8 +653,12 @@ struct MovieFeedView: View {
     }
 
     private func triggerScrape() async {
+        let targetSource = selectedSource ?? sources.first?.id
+        guard let targetSource else {
+            showToast("请先在网页端创建自定义采集源")
+            return
+        }
         scraping = true
-        let targetSource = selectedSource ?? sources.first?.id ?? "javdb"
         do {
             let res = try await api.runScrape(sourceId: targetSource)
             let failed = res.detailFailedCount ?? 0

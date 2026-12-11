@@ -19,10 +19,8 @@
   - 影片结构化字段：`code`（番号）、`release_date`（日期）、`duration`（时长）、`studio`（片商）、`rating` / `rating_score`（评分）、`actors`（演员）、`viewed_at`（已查看标识，打开详情自动标记，支持 `viewed=viewed|unviewed` 筛选）；列表与详情保留原始链接 `detailUrl`，不再展示本地 HTML 快照。
   - 磁力推荐标识：`MovieDetailOut.magnets` 自动计算并标记 `isRecommended: true`（对应“一键推送最优磁力”选中的磁力，按 `size_bytes DESC, id ASC`）。
   - 每日定时自动采集：`server/app/services/scheduler_service.py` 按设定时间每天自动采集，默认跳过已入库影片（`skipExisting=true`）。
-- **内置插件体系**：
-  - 采集插件（`server/plugins/scrapers/`）：
-    - `javdb`：默认采集 `/tags/uncensored?c10=1` 前 `5` 页，解析 `<nav class="panel movie-panel-info">`（番号/日期/时长/片商/评分/类别/演员）及 `#magnets-content .item` 全部磁力链接，支持跳过已入库影片。
-    - `site_example`、`generic_html`。
+- **插件体系**：
+  - 采集：内置采集插件已全部移除（`server/plugins/scrapers/` 为空目录），采集统一通过 Web 控制台「自定义采集源」（列表/详情/磁力/文本清洗可视化配置）。
   - 下载插件（`server/plugins/downloaders/`）：
     - `xunlei_nas`：默认启用，对接 `POST /api/v1/downloads`（`X-API-Key` + `{"source": "..."}`），推送前查询 `GET /api/v1/downloads` 做 InfoHash 查重。
     - `mock_downloader`、`qbittorrent`、`aria2`。

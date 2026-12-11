@@ -803,6 +803,8 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     "4. 详情字段与磁力",
   ];
 
+  const stepHints = ["代理 / 渲染 / 限速", "站点地址与分页", "详情链接与封面", "字段与磁力"];
+
   const stepDescriptions = [
     "先配置代理、FlareSolverr、Cookie 与请求间隔。后面的列表和详情测试都会直接使用这里的设置，便于排查规则问题。",
     "填写站点地址和列表页地址，抓取列表 HTML，确认条目选择器能选中每一部影片。",
@@ -810,31 +812,60 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     "在详情页提取番号、日期、时长、片商、演员、标签、封面和剧照（可多张），再配置磁力链接来源，并分别测试。页面由 JS 动态生成时可回到第 1 步开启浏览器渲染。",
   ];
 
+  const goPrev = () => setStep((s) => Math.max(0, s - 1));
+  const goNext = () => setStep((s) => Math.min(stepPills.length - 1, s + 1));
+
   return (
-    <div>
-      <div className="step-bar">
-        {stepPills.map((label, idx) => (
-          <button
-            key={label}
-            type="button"
-            className={`step-pill ${step === idx ? "active" : ""} ${idx < step ? "done" : ""}`}
-            onClick={() => setStep(idx)}
-          >
-            {label}
-          </button>
-        ))}
-        <button type="button" className="step-help-btn" onClick={() => setHelpOpen(true)}>
+    <div className="cs-wizard">
+      <aside className="cs-wizard-rail">
+        <div className="cs-wizard-rail-head">
+          <span className="cs-wizard-kicker">{editing ? "编辑采集源" : "新建采集源"}</span>
+          <strong>{name.trim() || "未命名采集源"}</strong>
+        </div>
+        <ol className="cs-wizard-steps">
+          {stepPills.map((label, idx) => (
+            <li key={label}>
+              <button
+                type="button"
+                className={`cs-wizard-step ${step === idx ? "active" : ""} ${idx < step ? "done" : ""}`}
+                onClick={() => setStep(idx)}
+              >
+                <span className="cs-wizard-step-index">{idx < step ? "✓" : idx + 1}</span>
+                <span className="cs-wizard-step-text">
+                  <strong>{label.replace(/^\d+\.\s*/, "")}</strong>
+                  <small>{stepHints[idx]}</small>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+        <button type="button" className="cs-wizard-help" onClick={() => setHelpOpen(true)}>
           选择器 / 正则速查
         </button>
-      </div>
-      <p className="step-desc">{stepDescriptions[step]}</p>
+      </aside>
 
-      <SelectorHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <section className="cs-wizard-main">
+        <header className="cs-wizard-head">
+          <span className="cs-wizard-kicker">
+            第 {step + 1} / {stepPills.length} 步
+          </span>
+          <h3>{stepPills[step].replace(/^\d+\.\s*/, "")}</h3>
+          <p>{stepDescriptions[step]}</p>
+        </header>
 
-      <div className="field">
-        <label>采集源名称</label>
-        <input value={name} placeholder="例如：JavBus 无码区" onChange={(e) => setName(e.target.value)} />
-      </div>
+        <div className="cs-wizard-titlebar">
+          <label htmlFor="cs-source-name">采集源名称</label>
+          <input
+            id="cs-source-name"
+            value={name}
+            placeholder="例如：某站无码区"
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+
+        <SelectorHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
+
+        <div className="cs-wizard-body">
 
       {step === 1 && (
         <>
@@ -988,10 +1019,18 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
 
       {step === 2 && (
         <>
-          <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 0 }}>
+          <p className="cs-hint">
             在列表条目内用 CSS 选择器提取字段。属性可选：text（文本）/ href（链接）/ src（图片）/
             title（提示文字）。相对链接会自动按列表页地址补全。
           </p>
+          <div className="rule-legend">
+            <span>字段</span>
+            <span>CSS 选择器</span>
+            <span>属性</span>
+            <span>正则（可选）</span>
+            <span>分组</span>
+            <span>B64</span>
+          </div>
           {LIST_FIELD_LABELS.map(({ key, label, required }) => {
             const rule = definition.list.fields[key] || EMPTY_RULE;
             return (
@@ -1129,6 +1168,14 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               </button>
             </div>
           )}
+          <div className="rule-legend">
+            <span>字段</span>
+            <span>CSS 选择器</span>
+            <span>属性</span>
+            <span>正则（可选）</span>
+            <span>多条</span>
+            <span>B64</span>
+          </div>
           {DETAIL_FIELD_LABELS.map(({ key, label, multiple }) => {
             const rule = definition.detail.fields[key] || { ...EMPTY_RULE, multiple: Boolean(multiple) };
             return (
@@ -1827,37 +1874,32 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         </>
       )}
 
-      <div className="wizard-nav">
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={step === 0}
-          onClick={() => setStep((s) => Math.max(0, s - 1))}
-        >
-          上一步
-        </button>
-        <span style={{ fontSize: 12, color: "var(--muted)" }}>
-          第 {step + 1} / {stepPills.length} 步
-        </span>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={step === stepPills.length - 1}
-          onClick={() => setStep((s) => Math.min(stepPills.length - 1, s + 1))}
-        >
-          下一步
-        </button>
-      </div>
+        </div>
 
-      <button
-        type="button"
-        className="btn btn-primary"
-        style={{ marginTop: 16 }}
-        disabled={busy}
-        onClick={handleSave}
-      >
-        {editing ? "保存采集源修改" : "保存并启用采集源"}
-      </button>
+        <footer className="cs-wizard-footer">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={step === 0}
+            onClick={goPrev}
+          >
+            上一步
+          </button>
+          <div className="cs-wizard-footer-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={step === stepPills.length - 1}
+              onClick={goNext}
+            >
+              下一步
+            </button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={handleSave}>
+              {editing ? "保存修改" : "保存并启用"}
+            </button>
+          </div>
+        </footer>
+      </section>
     </div>
   );
 }

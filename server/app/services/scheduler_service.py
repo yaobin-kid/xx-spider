@@ -84,7 +84,10 @@ class ScrapeScheduler:
             # 已错过今天的计划窗口，等待明天的计划时间，避免启动即触发重采集
             return False
 
-        source_id = str(raw.get("autoScrapeSourceId") or "javdb").strip()
+        source_id = str(raw.get("autoScrapeSourceId") or "").strip()
+        if not source_id:
+            # 没配置采集源（例如只有自定义源但尚未选择）时静默跳过，避免每天报错
+            return False
         pages = max(1, int(raw.get("autoScrapePages") or 5))
         self._running_scrape = True
         try:

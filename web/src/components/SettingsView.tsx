@@ -601,9 +601,6 @@ export function SettingsView({ onToast }: Props) {
             )}
 
             <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />
-            <h4 style={{ margin: "0 0 12px" }}>
-              {editingSource ? `编辑采集源：${editingSource.name}` : "新建采集源向导"}
-            </h4>
             <CustomSourceWizard
               key={editingSource ? editingSource.id : `new-${wizardKey}`}
               editing={editingSource}
@@ -644,6 +641,7 @@ export function SettingsView({ onToast }: Props) {
                   value={net.autoScrapeSourceId}
                   onChange={(e) => setNet({ ...net, autoScrapeSourceId: e.target.value })}
                 >
+                  {net.autoScrapeSourceId === "" && <option value="">（未选择，不会自动采集）</option>}
                   {enabledScrapers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.manifest.name}
@@ -659,7 +657,7 @@ export function SettingsView({ onToast }: Props) {
                 </select>
                 {enabledScrapers.length + customSources.filter((s) => s.enabled).length === 0 && (
                   <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                    没有已启用的采集源，请先启用采集插件或自定义采集源
+                    没有已启用的采集源，请先创建并启用自定义采集源
                   </span>
                 )}
               </div>
@@ -856,7 +854,7 @@ export function SettingsView({ onToast }: Props) {
               <label>按站点代理覆盖（每行一条：sourceId=代理地址）</label>
               <textarea
                 rows={2}
-                placeholder="javdb=http://127.0.0.1:7890"
+                placeholder="custom_xxx=http://127.0.0.1:7890"
                 value={siteProxiesText}
                 onChange={(e) => setSiteProxiesText(e.target.value)}
               />

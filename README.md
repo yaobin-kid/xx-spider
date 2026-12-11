@@ -6,7 +6,7 @@
 
 - `server/`：Python FastAPI + SQLite 核心服务端
   - `app/`：鉴权（PBKDF2 + 可吊销 Bearer Token）、代理与 Cloudflare 过墙通道（HTTP/HTTPS/SOCKS5 + FlareSolverr）、本地持久化（SQLite + 封面落盘 + 详情页 HTML 快照落盘）、下载防重调度
-  - `plugins/scrapers/`：采集插件池（内置 `javdb`、`site_example` 与 `generic_html` 通用规则采集插件）
+  - `plugins/scrapers/`：采集插件池（默认不含内置采集插件，采集统一通过 Web 控制台的「自定义采集源」配置）
   - `plugins/downloaders/`：下载推送插件池（内置 `mock_downloader`、`qbittorrent`、`aria2`）
 - `web/`：React + TypeScript + Vite 电脑浏览器端控制台，以及 [avspider-helper.user.js](file:///E:/SourceCode/2026/nas/AVSpider/web/userscript/avspider-helper.user.js) 外部网页推送脚本
 - `clients/android/`：Android 原生工程（Kotlin + Jetpack Compose + EncryptedSharedPreferences / Keystore）

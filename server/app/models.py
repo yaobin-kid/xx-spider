@@ -141,7 +141,7 @@ class NetworkSettingsPayload(BaseModel):
     defaultSavePath: str = "/downloads/media"
     autoScrapeEnabled: bool = True
     autoScrapeTime: str = "03:00"
-    autoScrapeSourceId: str = "javdb"
+    autoScrapeSourceId: str = ""
     autoScrapePages: int = 5
     lastAutoScrapeAt: str = ""
     lastAutoScrapeMessage: str = ""
