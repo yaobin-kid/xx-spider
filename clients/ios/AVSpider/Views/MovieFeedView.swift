@@ -365,6 +365,7 @@ struct MovieFeedView: View {
     @State private var sources: [SourceItem] = []
     @State private var selectedSource: String?
     @State private var viewedFilter = "all"
+    @State private var queuedFilter = "all"
     @State private var keyword = ""
     @State private var movies: [MovieSummary] = []
     @State private var totalMovies = 0
@@ -388,8 +389,21 @@ struct MovieFeedView: View {
                 Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 8) {
+                            Text("筛选")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.secondary)
+                            if hasActiveFilter {
+                                Button("重置") { resetFilters() }
+                                    .font(.caption2.weight(.semibold))
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            Spacer()
+                        }
+
+                        filterRow("观看") {
                             filterChip(title: "全部", active: viewedFilter == "all") {
                                 viewedFilter = "all"
                             }
@@ -399,9 +413,21 @@ struct MovieFeedView: View {
                             filterChip(title: "已看", active: viewedFilter == "viewed") {
                                 viewedFilter = "viewed"
                             }
+                        }
 
-                            Divider().frame(height: 18).padding(.horizontal, 2)
+                        filterRow("队列") {
+                            filterChip(title: "全部", active: queuedFilter == "all") {
+                                queuedFilter = "all"
+                            }
+                            filterChip(title: "已入队", active: queuedFilter == "yes") {
+                                queuedFilter = "yes"
+                            }
+                            filterChip(title: "未入队", active: queuedFilter == "no") {
+                                queuedFilter = "no"
+                            }
+                        }
 
+                        filterRow("来源") {
                             filterChip(title: "全部源", active: selectedSource == nil) {
                                 selectedSource = nil
                             }
@@ -411,8 +437,14 @@ struct MovieFeedView: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color(red: 0.06, green: 0.07, blue: 0.1))
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.06))
+                            .frame(height: 1)
                     }
 
                     ScrollView {
@@ -486,6 +518,7 @@ struct MovieFeedView: View {
             .onSubmit(of: .search) { Task { await reload() } }
             .onChange(of: selectedSource) { _ in Task { await reload() } }
             .onChange(of: viewedFilter) { _ in Task { await reload() } }
+            .onChange(of: queuedFilter) { _ in Task { await reload() } }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -533,16 +566,50 @@ struct MovieFeedView: View {
         }
     }
 
+    private var hasActiveFilter: Bool {
+        viewedFilter != "all" || queuedFilter != "all" || selectedSource != nil
+    }
+
+    private func resetFilters() {
+        viewedFilter = "all"
+        queuedFilter = "all"
+        selectedSource = nil
+    }
+
+    /// 每一类筛选一行：左侧固定标签 + 右侧可横向滑动的选项
+    private func filterRow<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(width: 26, alignment: .leading)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    content()
+                }
+                .padding(.trailing, 4)
+            }
+        }
+    }
+
     private func filterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(active ? Color.blue : Color.white.opacity(0.08))
+                .background(active ? Color.blue : Color.white.opacity(0.06))
                 .foregroundStyle(active ? .white : .secondary)
                 .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(active ? Color.blue : Color.white.opacity(0.14), lineWidth: 1)
+                )
         }
+        .buttonStyle(.plain)
     }
 
     private func showToast(_ msg: String) {
@@ -566,6 +633,7 @@ struct MovieFeedView: View {
                 sourceId: selectedSource,
                 keyword: keyword,
                 viewed: viewedFilter,
+                queued: queuedFilter,
                 page: 1,
                 forceRefresh: forceRefresh
             )
@@ -596,6 +664,7 @@ struct MovieFeedView: View {
                     sourceId: selectedSource,
                     keyword: keyword,
                     viewed: viewedFilter,
+                    queued: queuedFilter,
                     page: page,
                     forceRefresh: true
                 )
@@ -626,6 +695,7 @@ struct MovieFeedView: View {
                 sourceId: selectedSource,
                 keyword: keyword,
                 viewed: viewedFilter,
+                queued: queuedFilter,
                 page: nextPage,
                 forceRefresh: true
             )

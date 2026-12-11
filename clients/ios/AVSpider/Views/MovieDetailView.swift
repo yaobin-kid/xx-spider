@@ -425,6 +425,7 @@ struct MovieDetailView: View {
     @State private var detail: MovieDetail?
     @State private var coverImage: UIImage?
     @State private var sourceName = ""
+    @State private var similar: [SimilarMovie] = []
     @State private var viewerTarget: DetailImageViewerTarget?
     @State private var showDeleteConfirm = false
     @State private var deleting = false
@@ -481,6 +482,7 @@ struct MovieDetailView: View {
 
                             actionButtons(detail: detail)
                             magnetsSection(detail: detail)
+                            similarSection
                         }
                         .padding(.horizontal, 16)
                         .padding(.bottom, 36)
@@ -780,6 +782,27 @@ struct MovieDetailView: View {
         }
     }
 
+    /// 相似影片：同番号（同片不同源）优先，其次标题相似；点卡片直接进入对应详情。
+    @ViewBuilder
+    private var similarSection: some View {
+        if !similar.isEmpty {
+            sectionBlock(title: "相似影片（\(similar.count)）") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(similar) { movie in
+                            // 复用列表页注册在 NavigationStack 上的 Int 目的地
+                            NavigationLink(value: movie.id) {
+                                SimilarMovieCard(movie: movie)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
     private func magnetsSection(detail: MovieDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("全部磁力链接 (\(detail.magnets.count))")
@@ -911,12 +934,14 @@ struct MovieDetailView: View {
             async let detailTask = api.fetchMovieDetail(id: movieId, markViewed: true)
             async let coverTask = api.fetchCoverImage(movieId: movieId)
             async let sourcesTask = api.fetchSources()
+            async let similarTask = api.fetchSimilarMovies(movieId: movieId)
             let fetchedDetail = try await detailTask
             detail = fetchedDetail
             coverImage = try? await coverTask
             let sources = (try? await sourcesTask) ?? []
             sourceName = sources.first(where: { $0.id == fetchedDetail.sourceId })?.name
                 ?? fetchedDetail.sourceId
+            similar = (try? await similarTask) ?? []
             galleryPage = 0
             galleryLoaded = [:]
             viewerTarget = nil
@@ -952,5 +977,72 @@ struct MovieDetailView: View {
         }
         pushingBest = false
         pushingMagnetId = nil
+    }
+}
+
+/// 相似影片小卡片：封面 + 番号 + 标题，左上角标注匹配方式。
+private struct SimilarMovieCard: View {
+    @EnvironmentObject var api: APIClient
+    let movie: SimilarMovie
+
+    @State private var image: UIImage?
+
+    private var matchLabel: String {
+        movie.matchType == "code" ? "同番号" : "标题相似"
+    }
+
+    private var matchColor: Color {
+        movie.matchType == "code" ? .blue : .orange
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ZStack(alignment: .topLeading) {
+                Group {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Color.white.opacity(0.06)
+                            .overlay(
+                                Image(systemName: "photo")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                            )
+                    }
+                }
+                .frame(width: 104, height: 146)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                Text(matchLabel)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(matchColor)
+                    .clipShape(Capsule())
+                    .padding(6)
+            }
+
+            Text(movie.code.isEmpty ? movie.title : movie.code)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
+            Text(movie.title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+        }
+        .frame(width: 104, alignment: .leading)
+        .task(id: movie.id) {
+            if let cached = CoverImageCache.shared.image(for: movie.id) {
+                image = cached
+                return
+            }
+            image = try? await api.fetchCoverImage(movieId: movie.id)
+        }
     }
 }

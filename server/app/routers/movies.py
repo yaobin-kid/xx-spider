@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import HTMLResponse
 
@@ -13,6 +15,7 @@ from ..models import (
     MovieDetailOut,
     MovieListResponse,
     MovieSummaryOut,
+    SimilarMoviesResponse,
     UserInfo,
 )
 
@@ -33,6 +36,9 @@ def list_movies(
     keyword: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
     viewed: str | None = Query(default=None),
+    queued: Literal["yes", "no"] | None = Query(
+        default=None, description="yes=已加入下载队列，no=未加入"
+    ),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=24, ge=1, le=100),
     _: UserInfo = Depends(get_current_user),
@@ -43,6 +49,7 @@ def list_movies(
         keyword=keyword,
         status=status_filter,
         viewed=viewed,
+        queued=queued,
         page=page,
         size=size,
     )
@@ -59,6 +66,22 @@ def get_movie(
     if not movie:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="影片不存在")
     return movie
+
+
+@router.get("/movies/{movie_id}/similar", response_model=SimilarMoviesResponse)
+def list_similar_movies(
+    movie_id: int,
+    limit: int = Query(default=12, ge=1, le=50),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> SimilarMoviesResponse:
+    """跨采集源找相似影片：同番号优先，其次标题相似。"""
+    result = container.movies.list_similar(movie_id, limit=limit)
+    if not result.items:
+        # 影片本身不存在时返回 404，便于客户端区分“确实没有相似影片”
+        if container.movies.get_movie_detail(movie_id, mark_viewed=False) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="影片不存在")
+    return result
 
 
 @router.post("/movies/{movie_id}/viewed", response_model=MovieSummaryOut)

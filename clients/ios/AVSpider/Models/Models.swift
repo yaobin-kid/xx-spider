@@ -66,6 +66,23 @@ struct MovieListResponse: Codable {
     let size: Int
 }
 
+/// 相似影片：matchType = code（同番号）/ title（标题相似）
+struct SimilarMovie: Codable, Identifiable {
+    let id: Int
+    let sourceId: String
+    let title: String
+    let code: String
+    let hasLocalCover: Bool
+    let hasMagnet: Bool
+    let magnetCount: Int
+    let matchType: String
+    let similarity: Double
+}
+
+struct SimilarMoviesResponse: Codable {
+    let items: [SimilarMovie]
+}
+
 struct MovieDetail: Codable {
     let id: Int
     let sourceId: String

@@ -347,6 +347,48 @@ def test_scrape_persistence_cover_detail_and_download_dedup(test_client: TestCli
     assert "WEB-999" in ingested_html.text
 
 
+def test_movies_queued_filter(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+
+    def ingest(external_id: str, title: str, magnet_hash: str) -> int:
+        resp = test_client.post(
+            "/api/movies/ingest",
+            json={
+                "sourceId": "platform_q",
+                "externalId": external_id,
+                "title": title,
+                "code": external_id,
+                "detailUrl": f"https://q.example/{external_id}",
+                "magnets": [
+                    {
+                        "uri": f"magnet:?xt=urn:btih:{magnet_hash}",
+                        "name": f"{external_id}.mp4",
+                        "sizeText": "1.0 GB",
+                        "sizeBytes": 1073741824,
+                    }
+                ],
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+        return int(resp.json()["movieId"])
+
+    queued_id = ingest("QUEUE-001", "已入队影片", "1" * 40)
+    untouched_id = ingest("QUEUE-002", "未入队影片", "2" * 40)
+
+    push = test_client.post("/api/downloads/push", json={"movieId": queued_id}, headers=headers)
+    assert push.status_code == 200, push.text
+
+    yes = test_client.get("/api/movies?queued=yes", headers=headers)
+    assert yes.status_code == 200
+    assert {item["id"] for item in yes.json()["items"]} == {queued_id}
+
+    no = test_client.get("/api/movies?queued=no", headers=headers)
+    assert no.status_code == 200
+    no_ids = {item["id"] for item in no.json()["items"]}
+    assert untouched_id in no_ids and queued_id not in no_ids
+
+
 @pytest.mark.anyio
 async def test_qbittorrent_and_aria2_plugins_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib.util

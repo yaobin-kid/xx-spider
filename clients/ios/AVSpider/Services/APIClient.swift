@@ -161,6 +161,7 @@ final class APIClient: ObservableObject {
         sourceId: String?,
         keyword: String?,
         viewed: String = "all",
+        queued: String = "all",
         page: Int = 1,
         size: Int = 40,
         forceRefresh: Bool = false
@@ -178,6 +179,9 @@ final class APIClient: ObservableObject {
         }
         if viewed != "all" {
             queryItems.append(URLQueryItem(name: "viewed", value: viewed))
+        }
+        if queued != "all" {
+            queryItems.append(URLQueryItem(name: "queued", value: queued))
         }
         components.queryItems = queryItems
         let queryStr = components.percentEncodedQuery ?? ""
@@ -207,6 +211,22 @@ final class APIClient: ObservableObject {
             Task { try? await self.markMovieViewed(id: id) }
         }
         return detail
+    }
+
+    /// 跨采集源找相似影片：同番号优先，其次标题相似。
+    func fetchSimilarMovies(
+        movieId: Int,
+        limit: Int = 12,
+        forceRefresh: Bool = false
+    ) async throws -> [SimilarMovie] {
+        let path = "/api/movies/\(movieId)/similar?limit=\(limit)"
+        let resp: SimilarMoviesResponse = try await requestJSON(
+            path: path,
+            cacheKey: "similar-movies-\(movieId)",
+            ttl: 300,
+            forceRefresh: forceRefresh
+        )
+        return resp.items
     }
 
     func deleteMovie(id: Int) async throws {

@@ -83,6 +83,18 @@ class MovieListResponse(BaseModel):
     size: int
 
 
+class SimilarMovieOut(MovieSummaryOut):
+    """相似影片：附带匹配方式与相似度，便于前端标注“同番号 / 标题相似”。"""
+
+    # code（同番号）/ title（标题相似）
+    matchType: str = "title"
+    similarity: float = 0.0
+
+
+class SimilarMoviesResponse(BaseModel):
+    items: list[SimilarMovieOut] = Field(default_factory=list)
+
+
 class MarkViewedRequest(BaseModel):
     viewed: bool = True
 

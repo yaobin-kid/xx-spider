@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import hashlib
 import json
 import logging
 import re
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urljoin
@@ -20,6 +22,8 @@ from ..models import (
     MovieDetailOut,
     MovieListResponse,
     MovieSummaryOut,
+    SimilarMovieOut,
+    SimilarMoviesResponse,
 )
 from .custom_scraper_service import CustomScraperService
 from .network_service import NetworkService
@@ -51,6 +55,40 @@ def _is_recent(created_at: str, window: timedelta = NEW_WINDOW) -> bool:
     delta = datetime.now(timezone.utc) - created
     # 未来时间说明数据来自时钟不准的环境（或导入时区错乱），不应标记为 NEW
     return timedelta(0) <= delta <= window
+
+
+def normalize_code(value: str) -> str:
+    """番号归一化：去掉分隔符并大写，便于 A-123 / a_123 / A 123 互相匹配。"""
+    return re.sub(r"[^A-Za-z0-9]", "", value or "").upper()
+
+
+_TITLE_STRIP_RE = re.compile(r"[\s\-_—–·,，.。:：;；!！?？'\"“”‘’()（）\[\]【】<>《》/\\|+*~]+")
+# 标题相似度阈值：低于它不算相似，避免“同系列不同作品”全被召回
+SIMILAR_TITLE_THRESHOLD = 0.62
+
+
+def normalize_title(value: str) -> str:
+    text = unicodedata.normalize("NFKC", value or "").lower()
+    return _TITLE_STRIP_RE.sub("", text)
+
+
+def _title_bigrams(text: str) -> set[str]:
+    if len(text) < 2:
+        return {text} if text else set()
+    return {text[i : i + 2] for i in range(len(text) - 1)}
+
+
+def title_similarity(left: str, right: str) -> float:
+    """标题相似度 0~1：编辑距离比例 + 字符二元组重合度，对中文更敏感。"""
+    a, b = normalize_title(left), normalize_title(right)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    seq = difflib.SequenceMatcher(None, a, b).ratio()
+    grams_a, grams_b = _title_bigrams(a), _title_bigrams(b)
+    overlap = len(grams_a & grams_b) / max(1, len(grams_a | grams_b))
+    return 0.6 * seq + 0.4 * overlap
 
 
 def extract_info_hash(magnet_uri: str) -> str:
@@ -140,6 +178,7 @@ class MovieService:
         keyword: str | None = None,
         status: str | None = None,
         viewed: str | None = None,
+        queued: str | None = None,
         page: int = 1,
         size: int = 24,
     ) -> MovieListResponse:
@@ -158,6 +197,14 @@ class MovieService:
             where_clauses.append("m.viewed_at IS NOT NULL")
         elif viewed == "unviewed":
             where_clauses.append("m.viewed_at IS NULL")
+        # 是否已加入下载队列：pushing/queued/downloading/completed 视为已入队，
+        # not_downloaded/failed 视为未入队（失败的推送不算在队列里）。
+        if queued == "yes":
+            where_clauses.append(
+                "m.download_status IN ('pushing', 'queued', 'downloading', 'completed')"
+            )
+        elif queued == "no":
+            where_clauses.append("m.download_status IN ('not_downloaded', 'failed')")
         if keyword:
             kw = f"%{keyword.strip()}%"
             where_clauses.append(
@@ -254,6 +301,110 @@ class MovieService:
             imageCount=image_count,
             magnets=magnets,
         )
+
+    def list_similar(self, movie_id: int, *, limit: int = 12) -> SimilarMoviesResponse:
+        """跨采集源找相似影片：同番号优先，其次标题高度相似。
+
+        匹配在 Python 里完成（番号去分隔符、标题做 NFKC 归一 + 相似度），
+        个人库数据量有限，这样比在 SQLite 里做正则替换更可靠。
+        """
+        limit = max(1, min(limit, 50))
+        with self.db.session() as conn:
+            base = conn.execute(
+                "SELECT id, source_id, external_id, code, title, studio, actors "
+                "FROM movies WHERE id = ?",
+                (movie_id,),
+            ).fetchone()
+            if not base:
+                return SimilarMoviesResponse(items=[])
+            rows = conn.execute(
+                "SELECT id, source_id, external_id, code, title, studio, actors "
+                "FROM movies WHERE id <> ? ORDER BY updated_at DESC LIMIT 5000",
+                (movie_id,),
+            ).fetchall()
+
+        base_code = normalize_code(base["code"] or base["external_id"] or "")
+        base_actors = {str(a).strip() for a in json.loads(base["actors"] or "[]") if str(a).strip()}
+
+        scored: list[tuple[float, str, float, int]] = []
+        for row in rows:
+            candidate_code = normalize_code(row["code"] or row["external_id"] or "")
+            match_type = ""
+            similarity = 0.0
+            score = 0.0
+            if base_code and candidate_code == base_code:
+                match_type, similarity = "code", 1.0
+                score = 1.0
+            elif (
+                base_code
+                and len(base_code) >= 4
+                and candidate_code
+                and (base_code in candidate_code or candidate_code in base_code)
+            ):
+                match_type, similarity = "code", 0.8
+                score = 0.8
+            title_sim = title_similarity(base["title"] or "", row["title"] or "")
+            if title_sim >= SIMILAR_TITLE_THRESHOLD:
+                if not match_type:
+                    match_type = "title"
+                similarity = max(similarity, title_sim)
+                # 标题匹配排在同番号之后，但明显高于边缘匹配
+                score = max(score, 0.45 + 0.45 * title_sim)
+            if not match_type:
+                continue
+            bonus = 0.0
+            if base["studio"] and base["studio"] == (row["studio"] or ""):
+                bonus += 0.03
+            candidate_actors = {
+                str(a).strip() for a in json.loads(row["actors"] or "[]") if str(a).strip()
+            }
+            if base_actors and candidate_actors & base_actors:
+                bonus += 0.02
+            scored.append((score + bonus, match_type, similarity, int(row["id"])))
+
+        scored.sort(key=lambda item: (-item[0], item[3]))
+        picked = scored[:limit]
+        if not picked:
+            return SimilarMoviesResponse(items=[])
+
+        ids = [item[3] for item in picked]
+        placeholders = ",".join("?" for _ in ids)
+        with self.db.session() as conn:
+            summary_rows = conn.execute(
+                f"""
+                SELECT m.*,
+                       COUNT(mg.id) AS magnet_count,
+                       (
+                           SELECT mg2.id FROM magnets mg2
+                           WHERE mg2.movie_id = m.id
+                           ORDER BY mg2.size_bytes DESC, mg2.id ASC
+                           LIMIT 1
+                       ) AS best_magnet_id
+                FROM movies m
+                LEFT JOIN magnets mg ON mg.movie_id = m.id
+                WHERE m.id IN ({placeholders})
+                GROUP BY m.id
+                """,
+                ids,
+            ).fetchall()
+        by_id = {int(r["id"]): r for r in summary_rows}
+
+        items: list[SimilarMovieOut] = []
+        for _, match_type, similarity, mid in picked:
+            row = by_id.get(mid)
+            if row is None:
+                continue
+            summary = self._row_to_summary(
+                row, int(row["magnet_count"]), row["best_magnet_id"]
+            )
+            items.append(
+                SimilarMovieOut(
+                    **summary.model_dump(),
+                    matchType=match_type,
+                    similarity=round(similarity, 3),
+                )
+            )
+        return SimilarMoviesResponse(items=items)
 
     def mark_viewed(self, movie_id: int, viewed: bool = True) -> MovieSummaryOut | None:
         with self.db.session() as conn:
