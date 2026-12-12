@@ -135,6 +135,27 @@ CREATE TABLE IF NOT EXISTS deleted_movies (
     deleted_at TEXT NOT NULL,
     PRIMARY KEY (source_id, external_id)
 );
+
+-- 自定义采集源的采集日志：每个源只保留最近若干条（默认 10 条）
+CREATE TABLE IF NOT EXISTS custom_scrape_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id TEXT NOT NULL,
+    source_name TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    list_item_count INTEGER NOT NULL DEFAULT 0,
+    saved_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    tombstone_skipped INTEGER NOT NULL DEFAULT 0,
+    no_magnet_skipped INTEGER NOT NULL DEFAULT 0,
+    detail_failed_count INTEGER NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    logs_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE INDEX IF NOT EXISTS idx_custom_scrape_logs_source
+    ON custom_scrape_logs (source_id, id DESC);
 """
 
 MOVIE_MIGRATIONS = (

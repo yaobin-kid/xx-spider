@@ -1,5 +1,6 @@
 import type {
   CustomDefinition,
+  CustomScrapeLog,
   CustomSource,
   CustomTestResult,
   DownloadHistoryResponse,
@@ -217,6 +218,7 @@ export function runScrape(payload: {
 }): Promise<{
   savedCount: number;
   skippedCount?: number;
+  tombstoneSkipped?: number;
   noMagnetSkipped?: number;
   detailFailedCount?: number;
   listItemCount?: number;
@@ -278,6 +280,15 @@ export function clearCustomSourceMovies(
   return request<{ ok: boolean; deleted: number }>(`/api/custom-sources/${sourceId}/movies`, {
     method: "DELETE",
   });
+}
+
+export function listCustomScrapeLogs(
+  sourceId: string,
+  limit = 10,
+): Promise<{ items: CustomScrapeLog[] }> {
+  return request<{ items: CustomScrapeLog[] }>(
+    `/api/custom-sources/${sourceId}/logs?limit=${limit}`,
+  );
 }
 
 export function fetchCustomHtml(

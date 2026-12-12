@@ -33,6 +33,9 @@ function labelForStatus(s: string): string {
   return STATUS_LABELS[s] || s;
 }
 
+/** 首页每次加载的条数，配合“加载更多”按页追加。 */
+const MOVIE_PAGE_SIZE = 24;
+
 export function App() {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -44,6 +47,8 @@ export function App() {
   const [tab, setTab] = useState<"movies" | "downloads" | "settings">("movies");
   const [movies, setMovies] = useState<MovieSummary[]>([]);
   const [totalMovies, setTotalMovies] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [sources, setSources] = useState<Array<{ id: string; name: string }>>([]);
   const [sourceFilter, setSourceFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -83,12 +88,38 @@ export function App() {
         status: statusFilter || undefined,
         viewed: viewedFilter,
         keyword: keyword || undefined,
+        page: 1,
+        size: MOVIE_PAGE_SIZE,
       }),
       getSources(),
     ]);
     setMovies(res.items);
     setTotalMovies(res.total);
+    setPage(1);
     setSources(src.items);
+  };
+
+  /** 首页“加载更多”：追加下一页，避免只能看到第一页的 24 条。 */
+  const loadMoreMovies = async () => {
+    if (loadingMore || movies.length >= totalMovies) return;
+    setLoadingMore(true);
+    try {
+      const res = await listMovies({
+        sourceId: sourceFilter || undefined,
+        status: statusFilter || undefined,
+        viewed: viewedFilter,
+        keyword: keyword || undefined,
+        page: page + 1,
+        size: MOVIE_PAGE_SIZE,
+      });
+      setMovies((prev) => [...prev, ...res.items]);
+      setTotalMovies(res.total);
+      setPage(page + 1);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "加载更多失败");
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   const refreshHistory = async () => {
@@ -143,8 +174,10 @@ export function App() {
       await refreshMovies();
       const failed = res.detailFailedCount ?? 0;
       const noMagnet = res.noMagnetSkipped ?? 0;
+      const tombstone = res.tombstoneSkipped ?? 0;
       showToast(
         `采集完成：新增 ${res.savedCount} 部，跳过已入库 ${res.skippedCount ?? 0} 部` +
+          (tombstone > 0 ? `，墓碑跳过 ${tombstone} 部` : "") +
           (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "") +
           (failed > 0 ? `，${failed} 部详情抓取失败（可稍后重试）` : "")
       );
@@ -378,6 +411,31 @@ export function App() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {movies.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: 8,
+                  margin: "18px 0 8px",
+                }}
+              >
+                <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                  已加载 {movies.length} / {totalMovies} 部
+                </span>
+                {movies.length < totalMovies && (
+                  <button
+                    className="btn btn-secondary"
+                    disabled={loadingMore}
+                    onClick={loadMoreMovies}
+                  >
+                    {loadingMore ? "加载中..." : "加载更多"}
+                  </button>
+                )}
               </div>
             )}
           </>

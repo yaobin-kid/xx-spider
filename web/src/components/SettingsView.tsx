@@ -7,6 +7,7 @@ import {
   getNetworkSettings,
   getSavedToken,
   listCustomSources,
+  listCustomScrapeLogs,
   listPlugins,
   runScrape,
   testFlareSolverrConnection,
@@ -16,6 +17,7 @@ import {
   updatePlugin,
 } from "../api";
 import type {
+  CustomScrapeLog,
   CustomSource,
   NetworkSettings,
   NetworkTestResult,
@@ -73,6 +75,14 @@ function parseKeyValueText(text: string, splitByLines: boolean): Record<string, 
   return result;
 }
 
+/** 采集日志时间：后端存 UTC，这里按浏览器本地时区展示。 */
+function formatLogTime(iso: string): string {
+  if (!iso) return "-";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString();
+}
+
 export function SettingsView({ onToast }: Props) {
   const [section, setSection] = useState<Section>("scrape");
   const [net, setNet] = useState<NetworkSettings | null>(null);
@@ -97,6 +107,10 @@ export function SettingsView({ onToast }: Props) {
     message: string;
     logs: string[];
   } | null>(null);
+  // 采集日志：按采集源查看最近 10 次采集的统计
+  const [logSource, setLogSource] = useState<CustomSource | null>(null);
+  const [scrapeLogs, setScrapeLogs] = useState<CustomScrapeLog[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -276,6 +290,28 @@ export function SettingsView({ onToast }: Props) {
     }
   };
 
+  const loadScrapeLogs = async (source: CustomSource) => {
+    setLogsLoading(true);
+    try {
+      const res = await listCustomScrapeLogs(source.id, 10);
+      setScrapeLogs(res.items);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "加载采集日志失败");
+    } finally {
+      setLogsLoading(false);
+    }
+  };
+
+  const handleOpenLogs = async (source: CustomSource) => {
+    if (logSource?.id === source.id) {
+      setLogSource(null);
+      return;
+    }
+    setLogSource(source);
+    setScrapeLogs([]);
+    await loadScrapeLogs(source);
+  };
+
   const handleCollectCustom = async (source: CustomSource) => {
     setCollectingId(source.id);
     setCollectResult(null);
@@ -284,8 +320,10 @@ export function SettingsView({ onToast }: Props) {
       const res = await runScrape({ sourceId: source.id, pages, skipExisting: true });
       const noMagnet = res.noMagnetSkipped ?? 0;
       const failed = res.detailFailedCount ?? 0;
+      const tombstone = res.tombstoneSkipped ?? 0;
       onToast(
-        `采集完成：新增 ${res.savedCount} 部，跳过 ${res.skippedCount ?? 0} 部` +
+        `采集完成：新增 ${res.savedCount} 部，已存在跳过 ${res.skippedCount ?? 0} 部` +
+          (tombstone > 0 ? `，墓碑跳过 ${tombstone} 部` : "") +
           (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "") +
           (failed > 0 ? `，${failed} 部详情抓取失败` : "")
       );
@@ -294,6 +332,9 @@ export function SettingsView({ onToast }: Props) {
         message: res.message || "",
         logs: (res.logs || []).concat(res.errors?.length ? [`异常：${res.errors.join(" | ")}`] : []),
       });
+      if (logSource?.id === source.id) {
+        await loadScrapeLogs(source);
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "采集失败";
       onToast(msg);
@@ -547,6 +588,12 @@ export function SettingsView({ onToast }: Props) {
                     >
                       {collectingId === source.id ? "采集中..." : "采集此源"}
                     </button>
+                    <button
+                      className={`btn btn-sm ${logSource?.id === source.id ? "btn-primary" : "btn-secondary"}`}
+                      onClick={() => handleOpenLogs(source)}
+                    >
+                      采集日志
+                    </button>
                     <button className="btn btn-secondary btn-sm" onClick={() => setEditingSource(source)}>
                       编辑
                     </button>
@@ -596,6 +643,65 @@ export function SettingsView({ onToast }: Props) {
                     </summary>
                     <pre className="collect-log">{collectResult.logs.join("\n")}</pre>
                   </details>
+                )}
+              </div>
+            )}
+
+            {logSource && (
+              <div className="collect-result">
+                <div className="panel-head">
+                  <strong>采集日志：{logSource.name}（最近 10 次）</strong>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={logsLoading}
+                      onClick={() => loadScrapeLogs(logSource)}
+                    >
+                      {logsLoading ? "刷新中..." : "刷新"}
+                    </button>
+                    <button className="btn btn-secondary btn-sm" onClick={() => setLogSource(null)}>
+                      关闭
+                    </button>
+                  </div>
+                </div>
+                {logsLoading && scrapeLogs.length === 0 ? (
+                  <p className="collect-summary">加载中...</p>
+                ) : scrapeLogs.length === 0 ? (
+                  <p className="collect-summary" style={{ color: "var(--muted)" }}>
+                    还没有采集记录，点“采集此源”后每次执行都会在这里留痕。
+                  </p>
+                ) : (
+                  <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                    {scrapeLogs.map((log) => (
+                      <details
+                        key={log.id}
+                        style={{
+                          border: "1px solid var(--border)",
+                          borderRadius: 8,
+                          padding: "8px 10px",
+                        }}
+                      >
+                        <summary style={{ cursor: "pointer", fontSize: 13 }}>
+                          <span style={{ color: log.status === "ok" ? "var(--primary)" : "#f87171" }}>
+                            {log.status === "ok" ? "成功" : "失败"}
+                          </span>
+                          {" · "}
+                          {formatLogTime(log.startedAt)}
+                          {" · "}
+                          解析 {log.listItemCount} 条，入库 {log.savedCount} 条，已存在跳过{" "}
+                          {log.skippedCount} 条，墓碑跳过 {log.tombstoneSkipped} 条
+                          {log.noMagnetSkipped > 0 ? `，无磁力 ${log.noMagnetSkipped} 条` : ""}
+                          {log.detailFailedCount > 0 ? `，详情失败 ${log.detailFailedCount} 条` : ""}
+                        </summary>
+                        <p className="collect-summary" style={{ marginTop: 6 }}>
+                          {log.message || "无摘要"}
+                        </p>
+                        {log.logs.length > 0 && (
+                          <pre className="collect-log">{log.logs.join("\n")}</pre>
+                        )}
+                      </details>
+                    ))}
+                  </div>
                 )}
               </div>
             )}

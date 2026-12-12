@@ -251,6 +251,23 @@ export interface CustomSource {
   updatedAt: string;
 }
 
+export interface CustomScrapeLog {
+  id: number;
+  sourceId: string;
+  sourceName: string;
+  startedAt: string;
+  finishedAt: string;
+  status: string;
+  listItemCount: number;
+  savedCount: number;
+  skippedCount: number;
+  tombstoneSkipped: number;
+  noMagnetSkipped: number;
+  detailFailedCount: number;
+  message: string;
+  logs: string[];
+}
+
 export interface CustomTestResult {
   ok: boolean;
   message: string;

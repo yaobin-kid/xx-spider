@@ -210,6 +210,50 @@ def test_similar_movies_empty_and_not_found(test_client: TestClient) -> None:
     assert missing.status_code == 404
 
 
+def test_custom_scrape_logs_keep_latest_ten(test_client: TestClient) -> None:
+    """采集日志：记录解析/入库/跳过/墓碑跳过，每个源只保留最近 10 条。"""
+    headers = _login(test_client)
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "日志源", "enabled": True, "definition": {}},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    movies = test_client.app.state.container.movies
+    for i in range(12):
+        movies._record_scrape_log(
+            source_id,
+            "2026-12-12T00:00:00+00:00",
+            status="ok",
+            result={
+                "listItemCount": 10,
+                "savedCount": i,
+                "skippedCount": 2,
+                "tombstoneSkipped": 3,
+                "noMagnetSkipped": 1,
+                "detailFailedCount": 0,
+                "message": f"第 {i} 次采集",
+                "logs": ["示例日志"],
+            },
+        )
+
+    resp = test_client.get(f"/api/custom-sources/{source_id}/logs?limit=10", headers=headers)
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    # 只保留最近 10 条，且最新一条在最前面
+    assert len(items) == 10
+    assert items[0]["savedCount"] == 11
+    assert items[-1]["savedCount"] == 2
+    assert items[0]["tombstoneSkipped"] == 3
+    assert items[0]["listItemCount"] == 10
+    assert items[0]["logs"] == ["示例日志"]
+
+    # 内置采集源不写日志，也不会出现在这个接口里
+    assert test_client.get("/api/custom-sources/builtin_x/logs", headers=headers).status_code == 400
+
+
 def test_similar_groups_group_same_code_across_sources(test_client: TestClient) -> None:
     headers = _login(test_client)
 

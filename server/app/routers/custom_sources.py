@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..deps import AppContainer, get_container, get_current_user
 from ..models import (
     CustomFetchHtmlRequest,
+    CustomScrapeLogsResponse,
     CustomSourcePayload,
     CustomSourceUpdatePayload,
     CustomTestDetailRequest,
@@ -87,6 +88,19 @@ async def clear_custom_source_movies(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
     deleted = await container.movies.delete_movies_by_source(source_id)
     return {"ok": True, "deleted": deleted}
+
+
+@router.get("/custom-sources/{source_id}/logs", response_model=CustomScrapeLogsResponse)
+def list_custom_source_logs(
+    source_id: str,
+    limit: int = Query(default=10, ge=1, le=50),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> CustomScrapeLogsResponse:
+    """采集日志：每个源默认返回最近 10 条（含解析数 / 入库数 / 跳过数 / 墓碑跳过数）。"""
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    return CustomScrapeLogsResponse(items=container.movies.list_scrape_logs(source_id, limit=limit))
 
 
 @router.post("/custom-sources/fetch-html")

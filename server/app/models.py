@@ -386,6 +386,29 @@ class CustomSourceUpdatePayload(BaseModel):
     definition: CustomSourceDefinition | None = None
 
 
+class CustomScrapeLogOut(BaseModel):
+    """单次自定义采集的执行日志（每个采集源只保留最近 10 条）。"""
+
+    id: int
+    sourceId: str
+    sourceName: str = ""
+    startedAt: str = ""
+    finishedAt: str = ""
+    status: str = "ok"
+    listItemCount: int = 0
+    savedCount: int = 0
+    skippedCount: int = 0
+    tombstoneSkipped: int = 0
+    noMagnetSkipped: int = 0
+    detailFailedCount: int = 0
+    message: str = ""
+    logs: list[str] = Field(default_factory=list)
+
+
+class CustomScrapeLogsResponse(BaseModel):
+    items: list[CustomScrapeLogOut] = Field(default_factory=list)
+
+
 class CustomFetchHtmlRequest(BaseModel):
     url: str = ""
     definition: CustomSourceDefinition | None = None

@@ -540,15 +540,17 @@ class MovieService:
         detail = self.get_movie_detail(movie_id, mark_viewed=False)
         return detail
 
-    def _is_existing_complete(self, source_id: str, external_id: str) -> bool:
+    def _is_tombstoned(self, source_id: str, external_id: str) -> bool:
+        """是否命中墓碑（该条曾被手动删除），命中后采集不再入库。"""
         with self.db.session() as conn:
-            # 已删除的条目也算“存在”，否则会被重新采集入库
-            tombstone = conn.execute(
+            row = conn.execute(
                 "SELECT 1 FROM deleted_movies WHERE source_id = ? AND external_id = ?",
                 (source_id, external_id),
             ).fetchone()
-            if tombstone:
-                return True
+        return bool(row)
+
+    def _is_existing_complete(self, source_id: str, external_id: str) -> bool:
+        with self.db.session() as conn:
             row = conn.execute(
                 """
                 SELECT m.id, COUNT(mg.id) AS mag_cnt
@@ -945,10 +947,116 @@ class MovieService:
         if self._scraping:
             raise RuntimeError("已有采集任务正在执行，请稍后再试")
         self._scraping = True
+        source_id = str(kwargs.get("source_id") or "")
+        started_at = utc_now_iso()
         try:
-            return await self._run_scrape_impl(**kwargs)
+            result = await self._run_scrape_impl(**kwargs)
+        except Exception as exc:
+            self._record_scrape_log(source_id, started_at, status="error", message=str(exc))
+            raise
         finally:
             self._scraping = False
+        self._record_scrape_log(source_id, started_at, status="ok", result=result)
+        return result
+
+    def _record_scrape_log(
+        self,
+        source_id: str,
+        started_at: str,
+        *,
+        status: str,
+        result: dict[str, Any] | None = None,
+        message: str = "",
+    ) -> None:
+        """给自定义采集源留一条采集日志，并只保留该源最近 10 条。"""
+        if not source_id.startswith("custom_"):
+            return
+        result = result or {}
+        source_name = ""
+        source = self.custom.get_source(source_id)
+        if source:
+            source_name = str(source.get("name") or "")
+        row = (
+            source_id,
+            source_name,
+            started_at,
+            utc_now_iso(),
+            status,
+            int(result.get("listItemCount") or 0),
+            int(result.get("savedCount") or 0),
+            int(result.get("skippedCount") or 0),
+            int(result.get("tombstoneSkipped") or 0),
+            int(result.get("noMagnetSkipped") or 0),
+            int(result.get("detailFailedCount") or 0),
+            str(result.get("message") or message),
+            json.dumps(result.get("logs") or [], ensure_ascii=False),
+        )
+        try:
+            with self.db.session() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO custom_scrape_logs (
+                        source_id, source_name, started_at, finished_at, status,
+                        list_item_count, saved_count, skipped_count, tombstone_skipped,
+                        no_magnet_skipped, detail_failed_count, message, logs_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    row,
+                )
+                # 每个采集源只保留最近 10 条日志
+                conn.execute(
+                    """
+                    DELETE FROM custom_scrape_logs
+                    WHERE source_id = ? AND id NOT IN (
+                        SELECT id FROM custom_scrape_logs
+                        WHERE source_id = ?
+                        ORDER BY id DESC
+                        LIMIT 10
+                    )
+                    """,
+                    (source_id, source_id),
+                )
+        except Exception as exc:  # 日志写入失败不能影响采集结果
+            logger.warning("写入采集日志失败 %s: %s", source_id, exc)
+
+    def list_scrape_logs(self, source_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
+        """返回某个采集源最近的采集日志（按时间倒序）。"""
+        limit = max(1, min(int(limit), 50))
+        with self.db.session() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM custom_scrape_logs
+                WHERE source_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (source_id, limit),
+            ).fetchall()
+        logs: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                detail_logs = json.loads(r["logs_json"] or "[]")
+            except (TypeError, ValueError):
+                detail_logs = []
+            logs.append(
+                {
+                    "id": int(r["id"]),
+                    "sourceId": r["source_id"],
+                    "sourceName": r["source_name"],
+                    "startedAt": r["started_at"],
+                    "finishedAt": r["finished_at"],
+                    "status": r["status"],
+                    "listItemCount": int(r["list_item_count"]),
+                    "savedCount": int(r["saved_count"]),
+                    "skippedCount": int(r["skipped_count"]),
+                    "tombstoneSkipped": int(r["tombstone_skipped"]),
+                    "noMagnetSkipped": int(r["no_magnet_skipped"]),
+                    "detailFailedCount": int(r["detail_failed_count"]),
+                    "message": r["message"],
+                    "logs": detail_logs if isinstance(detail_logs, list) else [],
+                }
+            )
+        return logs
 
     async def _execute_source(
         self,
@@ -1009,6 +1117,7 @@ class MovieService:
 
         saved_ids: list[int] = []
         skipped_count = 0
+        tombstone_skipped = 0
         no_magnet_skipped = 0
         detail_failures = 0
         detail_ok = 0
@@ -1025,11 +1134,19 @@ class MovieService:
                 logs.append(line)
 
         async def _process_item(item: dict[str, Any]) -> None:
-            nonlocal skipped_count, detail_failures, no_magnet_skipped, detail_ok
+            nonlocal skipped_count, tombstone_skipped
+            nonlocal detail_failures, no_magnet_skipped, detail_ok
             async with sem:
                 label = str(item.get("title") or item.get("code") or item.get("externalId") or "未知影片")
                 try:
                     ext_id = str(item.get("externalId") or "").strip()
+                    # 墓碑优先：被手动删除过的条目直接跳过，不再补抓详情
+                    if effective_skip and action == "list" and ext_id and self._is_tombstoned(
+                        source_id, ext_id
+                    ):
+                        tombstone_skipped += 1
+                        add_log(f"{label}：已删除过（墓碑），跳过")
+                        return
                     if (
                         effective_skip
                         and action == "list"
@@ -1132,6 +1249,8 @@ class MovieService:
         ]
         if skipped_count:
             summary.append(f"已存在跳过 {skipped_count} 条")
+        if tombstone_skipped:
+            summary.append(f"墓碑跳过 {tombstone_skipped} 条")
         if no_magnet_skipped:
             summary.append(f"无磁力未入库 {no_magnet_skipped} 条")
         if detail_failures:
@@ -1151,6 +1270,7 @@ class MovieService:
             "detailOkCount": detail_ok,
             "savedCount": len(saved_ids),
             "skippedCount": skipped_count,
+            "tombstoneSkipped": tombstone_skipped,
             "noMagnetSkipped": no_magnet_skipped,
             "detailFailedCount": detail_failures,
             "savedMovieIds": saved_ids,
