@@ -265,23 +265,25 @@ struct ScrapeLogsView: View {
             if !log.message.isEmpty {
                 Text(log.message)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(Color.blue.opacity(0.55))
+                            .frame(width: 2)
+                    }
             }
 
             if !log.logs.isEmpty {
-                DisclosureGroup("明细日志（\(log.logs.count) 条）") {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(log.logs.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding(.top, 6)
+                DisclosureGroup {
+                    logDetail(log)
+                        .padding(.top, 8)
+                } label: {
+                    Label("明细日志 \(log.logs.count) 行", systemImage: "list.bullet.rectangle")
+                        .font(.caption2.weight(.semibold))
                 }
-                .font(.caption2.weight(.semibold))
                 .tint(.blue)
             }
         }
@@ -292,6 +294,121 @@ struct ScrapeLogsView: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.white.opacity(0.07), lineWidth: 1)
         )
+    }
+
+    /// 明细日志：按「第 X/Y 页」分组，每行带状态圆点与 [序号/总数] 徽标，等宽显示方便扫读。
+    private func logDetail(_ log: CustomScrapeLog) -> some View {
+        let lines = log.logs.map { Self.parseLogLine($0) }
+        return VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                if let page = line.page, index == 0 || lines[index - 1].page != page {
+                    Text("第 \(page)/\(line.totalPages ?? page) 页")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .padding(.top, index == 0 ? 0 : 8)
+                }
+                logLineView(line)
+            }
+        }
+        .padding(.leading, 2)
+    }
+
+    private func logLineView(_ line: ParsedLogLine) -> some View {
+        let tone = Self.color(for: line.tone)
+        return HStack(alignment: .top, spacing: 7) {
+            Circle()
+                .fill(tone)
+                .frame(width: 5, height: 5)
+                .padding(.top, 5)
+
+            if let index = line.index, let total = line.total {
+                Text("\(index)/\(total)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1.5)
+                    .background(Color.white.opacity(0.07))
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+
+            Text(line.text)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(tone)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: - 明细行解析
+
+    private enum LogTone {
+        case ok, fail, skip, info
+    }
+
+    private struct ParsedLogLine {
+        var page: Int?
+        var totalPages: Int?
+        var index: Int?
+        var total: Int?
+        var text: String
+        var tone: LogTone
+    }
+
+    /// 后端每行形如「第 1/5 页 [3/24] 入库 EEE-005 ...」
+    private static let logPrefixRegex = try? NSRegularExpression(
+        pattern: #"^第\s*(\d+)/(\d+)\s*页\s*\[(\d+)/(\d+)\]\s*"#
+    )
+
+    private static func parseLogLine(_ raw: String) -> ParsedLogLine {
+        var rest = raw
+        var page: Int?
+        var totalPages: Int?
+        var index: Int?
+        var total: Int?
+        if let regex = logPrefixRegex {
+            let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+            if let match = regex.firstMatch(in: raw, options: [], range: range),
+               let matched = Range(match.range, in: raw) {
+                func group(_ i: Int) -> Int? {
+                    guard let r = Range(match.range(at: i), in: raw) else { return nil }
+                    return Int(raw[r])
+                }
+                page = group(1)
+                totalPages = group(2)
+                index = group(3)
+                total = group(4)
+                rest = String(raw[matched.upperBound...])
+            }
+        }
+
+        let tone: LogTone
+        if rest.contains("失败") || rest.contains("错误") || rest.contains("异常") || rest.contains("超时") {
+            tone = .fail
+        } else if rest.contains("跳过") || rest.contains("已存在")
+            || rest.contains("墓碑") || rest.contains("无磁力") {
+            tone = .skip
+        } else if rest.contains("入库") || rest.contains("成功") || rest.contains("完成") {
+            tone = .ok
+        } else {
+            tone = .info
+        }
+        return ParsedLogLine(
+            page: page,
+            totalPages: totalPages,
+            index: index,
+            total: total,
+            text: rest,
+            tone: tone
+        )
+    }
+
+    private static func color(for tone: LogTone) -> Color {
+        switch tone {
+        case .ok: return Color.green.opacity(0.85)
+        case .fail: return Color.red.opacity(0.9)
+        case .skip: return Color.orange.opacity(0.85)
+        case .info: return Color.white.opacity(0.72)
+        }
     }
 
     private func statChip(_ text: String) -> some View {
