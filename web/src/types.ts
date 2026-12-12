@@ -361,3 +361,12 @@ export interface CustomLintResult {
   ok: boolean;
   items: CustomLintItem[];
 }
+
+/** 测试详情剧照的结果：step 说明命中的是 html / script / request 哪一步。 */
+export interface GalleryTestResult {
+  ok: boolean;
+  message: string;
+  count: number;
+  urls: string[];
+  step: string;
+}

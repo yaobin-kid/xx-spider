@@ -1008,6 +1008,40 @@ CLICKED_DETAIL_HTML = """
 """
 
 
+def test_gallery_test_endpoint_reports_hit_step(test_client: TestClient) -> None:
+    """测试剧照接口：要能把“命中的是哪一步”告诉向导，方便调规则。"""
+    headers = _login_headers(test_client)
+    _install_gallery_fetch(
+        test_client,
+        GALLERY_DETAIL_HTML,
+        '<div class="photos"><a class="photo" href="/photos/g1.jpg"></a></div>',
+    )
+    definition = _gallery_definition(
+        {
+            "mode": "ajax-html",
+            "selector": "a.photo",
+            "attr": "href",
+            "request": {
+                "urlTemplate": "http://mock.local/ajax/gallery?gid={gid}",
+                "method": "GET",
+            },
+            "vars": [{"name": "gid", "source": "detail-html", "regex": "gid\\s*=\\s*(\\d+)"}],
+        }
+    )
+    resp = test_client.post(
+        "/api/custom-sources/test-gallery",
+        json={"definition": definition, "detailUrl": "http://mock.local/detail/CCC-003"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["step"] == "request"
+    assert body["count"] == 1
+    assert body["urls"] == ["http://mock.local/photos/g1.jpg"]
+    assert "剧照接口" in body["message"]
+
+
 def test_gallery_render_click_selector(
     test_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -4,6 +4,7 @@ import {
   fetchCustomHtml,
   lintCustomSource,
   testCustomDetail,
+  testCustomGallery,
   testCustomList,
   testCustomMagnet,
   updateCustomSource,
@@ -16,6 +17,7 @@ import type {
   CustomTestResult,
   FieldRule,
   GalleryConfig,
+  GalleryTestResult,
   MagnetVar,
 } from "../types";
 
@@ -97,6 +99,24 @@ const DEFAULT_GALLERY: GalleryConfig = {
   clickSelector: "",
   clickWaitMs: 1200,
 };
+
+/** 剧照获取方式的说明：直接告诉用户什么情况该选哪个。 */
+const GALLERY_MODE_HINTS: Record<GalleryConfig["mode"], string> = {
+  auto: "推荐先用这个：先按选择器从详情页取 → 取不到再扫页面 script 里的图片数组 → 最后才请求剧照接口，命中一次就停。",
+  html: "只在详情页 HTML 里本来就有剧照地址（<a href> / <img src>）时用。点了才出现的、或接口返回的，别选这个。",
+  "ajax-html": "剧照由接口返回一段 HTML 时用：填接口地址（可用 {gid} 等变量），下面再填图片选择器与属性。",
+  json: "剧照由接口返回 JSON 时用：除了接口地址，还要填「图片数组路径」和「单张图片字段」。",
+};
+
+/** 让 iframe 预览能正确加载相对路径的图片/样式：补一个 <base href>。 */
+function buildPreviewDoc(html: string, baseUrl: string): string {
+  if (!baseUrl) return html;
+  const baseTag = `<base href="${baseUrl.replace(/"/g, "&quot;")}">`;
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (match) => `${match}${baseTag}`);
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${baseTag}</head><body>${html}</body></html>`;
+}
 
 function defaultDefinition(): CustomDefinition {
   return {
@@ -574,6 +594,10 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const [listResult, setListResult] = useState<CustomTestResult | null>(null);
   const [detailResult, setDetailResult] = useState<CustomTestResult | null>(null);
   const [htmlPreview, setHtmlPreview] = useState("");
+  // 抓到的 HTML 旁边渲染一份，方便直接用浏览器审查元素调选择器
+  const [htmlPreviewUrl, setHtmlPreviewUrl] = useState("");
+  const [htmlPreviewMode, setHtmlPreviewMode] = useState<"render" | "source">("render");
+  const [galleryTest, setGalleryTest] = useState<GalleryTestResult | null>(null);
   const [detectedVars, setDetectedVars] = useState<Array<{ name: string; value: string }>>([]);
   const [magnetTest, setMagnetTest] = useState<MagnetRequestTestResult | null>(null);
   const [detailUrl, setDetailUrl] = useState("");
@@ -650,7 +674,8 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         return;
       }
       setHtmlPreview(res.html);
-      onToast(`${res.message}，可复制下方 HTML 到本地查看结构`);
+      setHtmlPreviewUrl(url);
+      onToast(`${res.message}，右侧可以直接审查渲染后的结构`);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "抓取失败");
     } finally {
@@ -717,6 +742,27 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     }
   };
 
+  /** 单独测试详情剧照：只跑剧照规则，并告诉你是哪一步命中/没命中。 */
+  const handleTestGallery = async () => {
+    setBusy(true);
+    try {
+      const targetDetailUrl =
+        detailUrl || (listResult?.items?.[0]?.detailUrl as string | undefined) || "";
+      if (!targetDetailUrl) {
+        onToast("请先填写详情页地址，或先测试列表规则拿到一个详情链接");
+        return;
+      }
+      const listItem = (listResult?.items?.[0] as Record<string, unknown>) || {};
+      const res = await testCustomGallery(currentDefinition(), targetDetailUrl, listItem);
+      setGalleryTest(res);
+      onToast(res.message);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "测试剧照失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleScanDetailParams = async () => {
     const target =
       detailUrl.trim() || ((listResult?.items?.[0]?.detailUrl as string | undefined) || "");
@@ -732,6 +778,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
         return;
       }
       setHtmlPreview(res.html);
+      setHtmlPreviewUrl(target);
       const found = scanDetailParams(res.html);
       setDetectedVars(found);
       onToast(
@@ -845,6 +892,59 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     } finally {
       setBusy(false);
     }
+  };
+
+  /** 详情字段规则的一行：列表字段与剧照字段共用同一套编辑器。 */
+  const renderDetailRuleRow = (key: string, label: string, multiple?: boolean) => {
+    const rule = definition.detail.fields[key] || { ...EMPTY_RULE, multiple: Boolean(multiple) };
+    return (
+      <div className="rule-row" key={key}>
+        <label style={{ fontSize: 12, color: "var(--muted)" }}>
+          {label}
+          {listConfiguredKeys.has(key) && (
+            <span style={{ marginLeft: 4, color: "var(--accent, #4c9aff)" }}>（列表页已配，可留空）</span>
+          )}
+        </label>
+        <input
+          placeholder="CSS 选择器，如 .col-md-3.info p"
+          title="在整页查找；同级第 2 个相同标签用 :nth-of-type(2)"
+          value={rule.selector}
+          onChange={(e) => updateDetailField(key, "selector", e.target.value)}
+        />
+        <input
+          list="cs-attr-options"
+          placeholder="属性名，如 src / data-src / onmouseover"
+          value={rule.attr || ""}
+          onChange={(e) => updateDetailField(key, "attr", e.target.value)}
+        />
+        <input
+          placeholder={"如 \\d{4}-\\d{2}-\\d{2}"}
+          value={rule.regex || ""}
+          onChange={(e) => updateDetailField(key, "regex", e.target.value)}
+        />
+        <label style={{ fontSize: 11, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}>
+          <input
+            type="checkbox"
+            style={{ width: "auto" }}
+            checked={Boolean(rule.multiple)}
+            onChange={(e) => updateDetailField(key, "multiple", e.target.checked)}
+          />
+          多条
+        </label>
+        <label
+          title="属性值是 base64 编码时勾选，提取后自动解码"
+          style={{ fontSize: 11, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}
+        >
+          <input
+            type="checkbox"
+            style={{ width: "auto" }}
+            checked={rule.decode === "base64"}
+            onChange={(e) => updateDetailField(key, "decode", e.target.checked ? "base64" : "")}
+          />
+          B64
+        </label>
+      </div>
+    );
   };
 
   // 老规则没有剧照配置时按默认值渲染，避免读 undefined
@@ -1230,57 +1330,9 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             <span>多条</span>
             <span>B64</span>
           </div>
-          {DETAIL_FIELD_LABELS.map(({ key, label, multiple }) => {
-            const rule = definition.detail.fields[key] || { ...EMPTY_RULE, multiple: Boolean(multiple) };
-            return (
-              <div className="rule-row" key={key}>
-                <label style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {label}
-                  {listConfiguredKeys.has(key) && (
-                    <span style={{ marginLeft: 4, color: "var(--accent, #4c9aff)" }}>（列表页已配，可留空）</span>
-                  )}
-                </label>
-                <input
-                  placeholder="CSS 选择器，如 .col-md-3.info p"
-                  title="在整页查找；同级第 2 个相同标签用 :nth-of-type(2)"
-                  value={rule.selector}
-                  onChange={(e) => updateDetailField(key, "selector", e.target.value)}
-                />
-                <input
-                  list="cs-attr-options"
-                  placeholder="属性名，如 src / data-src / onmouseover"
-                  value={rule.attr || ""}
-                  onChange={(e) => updateDetailField(key, "attr", e.target.value)}
-                />
-                <input
-                  placeholder={"如 \\d{4}-\\d{2}-\\d{2}"}
-                  value={rule.regex || ""}
-                  onChange={(e) => updateDetailField(key, "regex", e.target.value)}
-                />
-                <label style={{ fontSize: 11, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}>
-                  <input
-                    type="checkbox"
-                    style={{ width: "auto" }}
-                    checked={Boolean(rule.multiple)}
-                    onChange={(e) => updateDetailField(key, "multiple", e.target.checked)}
-                  />
-                  多条
-                </label>
-                <label
-                  title="属性值是 base64 编码时勾选，提取后自动解码"
-                  style={{ fontSize: 11, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}
-                >
-                  <input
-                    type="checkbox"
-                    style={{ width: "auto" }}
-                    checked={rule.decode === "base64"}
-                    onChange={(e) => updateDetailField(key, "decode", e.target.checked ? "base64" : "")}
-                  />
-                  B64
-                </label>
-              </div>
-            );
-          })}
+          {DETAIL_FIELD_LABELS.filter(({ key }) => key !== "galleryUrls").map(({ key, label, multiple }) =>
+            renderDetailRuleRow(key, label, multiple)
+          )}
           <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
             <button
               type="button"
@@ -1308,8 +1360,41 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             </div>
           )}
           {htmlPreview && (
-            <div className="preview-box" style={{ marginTop: 10 }}>
-              {htmlPreview.slice(0, 6000)}
+            <div className="html-preview" style={{ marginTop: 10 }}>
+              <div className="html-preview-head">
+                <strong>抓取到的 HTML</strong>
+                <div className="html-preview-tabs">
+                  <button
+                    type="button"
+                    className={`scrape-log-filter-btn ${htmlPreviewMode === "render" ? "active" : ""}`}
+                    onClick={() => setHtmlPreviewMode("render")}
+                  >
+                    渲染预览
+                  </button>
+                  <button
+                    type="button"
+                    className={`scrape-log-filter-btn ${htmlPreviewMode === "source" ? "active" : ""}`}
+                    onClick={() => setHtmlPreviewMode("source")}
+                  >
+                    源码
+                  </button>
+                </div>
+              </div>
+              {htmlPreviewMode === "render" ? (
+                <iframe
+                  className="html-preview-frame"
+                  title="抓取 HTML 渲染预览"
+                  sandbox="allow-same-origin"
+                  srcDoc={buildPreviewDoc(htmlPreview, htmlPreviewUrl)}
+                />
+              ) : (
+                <div className="preview-box" style={{ maxHeight: 420, overflow: "auto" }}>
+                  {htmlPreview.slice(0, 20000)}
+                </div>
+              )}
+              <p className="gallery-config-hint">
+                渲染预览不执行脚本，只用来在浏览器里审查静态结构（F12 选中元素即可复制选择器）。
+              </p>
             </div>
           )}
         </>
@@ -1513,9 +1598,19 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             <div className="gallery-config-head">
               <strong>详情剧照</strong>
               <span>
-                有的站点要点“查看剧照”才由 JS 插入，这里可以配剧照接口，或直接从页面 script 里兜底提取，不用真的点按钮。
+                剧照规则都在这里配：先按选择器从详情页取；点了按钮才出现的用「渲染后自动点击」；
+                独立接口返回的用「剧照接口」。配完可以点「测试剧照」单独验证。
               </span>
             </div>
+            <div className="rule-legend">
+              <span>剧照规则</span>
+              <span>CSS 选择器</span>
+              <span>属性</span>
+              <span>正则（可选）</span>
+              <span>多条</span>
+              <span>B64</span>
+            </div>
+            {renderDetailRuleRow("galleryUrls", "详情剧照（多张）", true)}
             <div className="form-grid">
               <div className="field">
                 <label>剧照获取方式</label>
@@ -1530,11 +1625,14 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                     })
                   }
                 >
-                  <option value="auto">自动兜底（详情 HTML → script → 剧照接口）</option>
-                  <option value="html">仅解析详情页 HTML</option>
-                  <option value="ajax-html">请求剧照接口（返回 HTML）</option>
-                  <option value="json">请求剧照接口（返回 JSON）</option>
+                  <option value="auto">自动兜底（推荐，依次试下面三种）</option>
+                  <option value="html">只从详情页 HTML 取（页面里本来就有剧照地址）</option>
+                  <option value="ajax-html">剧照接口返回 HTML 片段</option>
+                  <option value="json">剧照接口返回 JSON</option>
                 </select>
+                <p className="gallery-config-hint" style={{ margin: "6px 0 0" }}>
+                  {GALLERY_MODE_HINTS[gallery.mode]}
+                </p>
               </div>
               <div className="field">
                 <label>剧照图片选择器（留空时自动兜底模式用内置默认）</label>
@@ -1669,6 +1767,40 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 </>
               )}
             </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={handleTestGallery}>
+                测试剧照
+              </button>
+              <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                只跑剧照规则，会告诉你命中的是哪一步
+              </span>
+            </div>
+
+            {galleryTest && (
+              <div style={{ marginTop: 10 }}>
+                <div className={galleryTest.ok ? "ok-banner" : "error-banner"} style={{ marginBottom: 8 }}>
+                  {galleryTest.message}
+                </div>
+                {galleryTest.urls.length > 0 && (
+                  <div className="gallery-thumbs">
+                    {galleryTest.urls.slice(0, 12).map((url) => (
+                      <a key={url} href={url} target="_blank" rel="noreferrer" title={url}>
+                        <img src={url} alt="剧照" loading="lazy" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {galleryTest.urls.length > 12 && (
+                  <p className="gallery-config-hint">共 {galleryTest.count} 张，这里只预览前 12 张。</p>
+                )}
+                {galleryTest.urls.length > 0 && (
+                  <div className="preview-box" style={{ marginTop: 8, maxHeight: 160, overflow: "auto" }}>
+                    {galleryTest.urls.join("\n")}
+                  </div>
+                )}
+              </div>
+            )}
+
             <p className="gallery-config-hint">
               接口地址里的 {`{变量}`} 会自动复用下方「磁力参数变量」（如 gid、uc），
               也可以用 {`{externalId}`}、{`{code}`}、{`{detailUrl}`} 这些内置占位符。

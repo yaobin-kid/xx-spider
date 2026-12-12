@@ -1323,10 +1323,20 @@ class CustomScraperService:
         detail_item: dict[str, Any],
         list_item: dict[str, Any],
         detail_url: str,
+        trace_out: dict[str, Any] | None = None,
     ) -> list[str]:
-        """按「静态 HTML → script 正则 → 剧照接口」的顺序兜底取剧照。"""
+        """按「静态 HTML → script 正则 → 剧照接口」的顺序兜底取剧照。
+
+        ``trace_out`` 用于给向导回显命中的是哪一步（html / script / request / none）。
+        """
+
+        def mark(step: str) -> None:
+            if trace_out is not None:
+                trace_out["step"] = step
+
         cfg = definition.detail.gallery
         if not cfg.enabled:
+            mark("none")
             return []
 
         # 1. 详情页静态 HTML（原有行为）
@@ -1336,6 +1346,7 @@ class CustomScraperService:
             except ValueError:
                 urls = []
             if urls:
+                mark("html")
                 return urls
 
         # 2. <script> 里的图片数组兜底（仅 auto 模式）
@@ -1346,9 +1357,11 @@ class CustomScraperService:
             if cover:
                 urls = [u for u in urls if u != cover]
             if len(urls) >= 2:
+                mark("script")
                 return urls
 
         if cfg.mode == "html" or not cfg.request.urlTemplate.strip():
+            mark("none")
             return []
 
         # 3. 剧照接口（复用磁力的参数提取与请求模板）
@@ -1385,8 +1398,11 @@ class CustomScraperService:
                 data = json.loads(text)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"剧照接口返回的不是有效 JSON: {exc}") from exc
-            return self.parse_gallery_json(data, cfg, detail_url)
-        return self.parse_gallery_html(text, cfg, detail_url)
+            urls = self.parse_gallery_json(data, cfg, detail_url)
+        else:
+            urls = self.parse_gallery_html(text, cfg, detail_url)
+        mark("request" if urls else "none")
+        return urls
 
     async def _collect_magnets(
         self,
@@ -1597,6 +1613,66 @@ class CustomScraperService:
             }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"测试失败: {exc}", "items": [], "itemCount": 0}
+
+    async def test_gallery(
+        self,
+        definition: CustomSourceDefinition,
+        *,
+        detail_url: str = "",
+        list_item: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """单独测试「详情剧照」规则：抓详情页（含渲染后点击）→ 按配置兜底取剧照。
+
+        返回命中的是哪一步（html / script / request），方便判断规则该怎么调。
+        """
+        target = detail_url.strip()
+        if not target:
+            return {"ok": False, "message": "请先填写详情页地址", "count": 0, "urls": [], "step": ""}
+        step_names = {
+            "html": "详情页 HTML 选择器",
+            "script": "页面 script 正则兜底",
+            "request": "剧照接口",
+            "none": "未命中",
+        }
+        try:
+            html = await self._fetch_text(
+                target,
+                source_key="__wizard__",
+                definition=definition,
+                **self._detail_click_args(definition),
+            )
+            detail = self.parse_detail_html(html, target, definition)
+            merged = {**detail, **(list_item or {})}
+            trace: dict[str, Any] = {}
+            urls = await self._collect_gallery(
+                definition,
+                source_key="__wizard__",
+                detail_html=html,
+                detail_item=merged,
+                list_item=list_item or {},
+                detail_url=target,
+                trace_out=trace,
+            )
+            step = str(trace.get("step") or "none")
+            if not urls:
+                return {
+                    "ok": False,
+                    "message": "没有取到剧照。可检查图片选择器；"
+                    "如果剧照是点按钮才出现，填「渲染后自动点击」的选择器；"
+                    "若是独立接口返回，改用对应的剧照接口方式。",
+                    "count": 0,
+                    "urls": [],
+                    "step": step,
+                }
+            return {
+                "ok": True,
+                "message": f"取到 {len(urls)} 张剧照（来源：{step_names.get(step, step)}）",
+                "count": len(urls),
+                "urls": urls,
+                "step": step,
+            }
+        except Exception as exc:  # noqa: BLE001 - surfaced to wizard
+            return {"ok": False, "message": f"测试失败: {exc}", "count": 0, "urls": [], "step": ""}
 
     async def test_detail(
         self,

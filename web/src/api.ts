@@ -6,6 +6,7 @@ import type {
   CustomTestResult,
   DownloadHistoryResponse,
   DownloadTask,
+  GalleryTestResult,
   LoginResponse,
   MovieDetail,
   MovieListResponse,
@@ -323,6 +324,18 @@ export function lintCustomSource(definition: CustomDefinition): Promise<CustomLi
   return request<CustomLintResult>("/api/custom-sources/lint", {
     method: "POST",
     body: JSON.stringify({ definition }),
+  });
+}
+
+/** 单独测试详情剧照规则：返回命中的步骤与图片地址。 */
+export function testCustomGallery(
+  definition: CustomDefinition,
+  detailUrl: string,
+  listItem?: Record<string, unknown>,
+): Promise<GalleryTestResult> {
+  return request<GalleryTestResult>("/api/custom-sources/test-gallery", {
+    method: "POST",
+    body: JSON.stringify({ definition, detailUrl, listItem: listItem || {} }),
   });
 }
 

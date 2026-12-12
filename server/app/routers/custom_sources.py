@@ -197,6 +197,22 @@ async def test_detail(
     )
 
 
+@router.post("/custom-sources/test-gallery")
+async def test_gallery(
+    payload: CustomTestDetailRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """单独测试详情剧照规则，返回命中的步骤与图片地址列表。"""
+    if payload.detailUrl.strip():
+        _validate_http_url(payload.detailUrl.strip())
+    return await container.custom_scraper.test_gallery(
+        payload.definition,
+        detail_url=payload.detailUrl,
+        list_item=payload.listItem,
+    )
+
+
 @router.post("/custom-sources/test-magnet")
 async def test_magnet(
     payload: CustomTestDetailRequest,
