@@ -11,6 +11,7 @@ import {
 } from "../api";
 import type { MagnetRequestTestResult } from "../api";
 import type {
+  ClickStep,
   CustomDefinition,
   CustomLintItem,
   CustomSource,
@@ -84,27 +85,25 @@ const DETAIL_FIELD_LABELS: Array<{ key: string; label: string; multiple?: boolea
 
 const EMPTY_RULE: FieldRule = { selector: "", attr: "text", multiple: false, regex: "", group: 1 };
 
-/** 详情剧照默认配置：auto 会依次尝试 详情 HTML → script 正则 → 剧照接口。 */
+/** 详情剧照默认配置：选择器/属性走 detail.fields["galleryUrls"]，这里只管兜底方式。 */
 const DEFAULT_GALLERY: GalleryConfig = {
   enabled: true,
   mode: "auto",
-  selector: "",
-  attr: "href",
-  regex: "",
   request: { urlTemplate: "", method: "GET", headers: {}, body: {} },
   vars: [],
   itemsPath: "",
   imagePath: "",
   scriptRegex: "",
+  clicks: [],
   clickSelector: "",
   clickWaitMs: 1200,
 };
 
 /** 剧照获取方式的说明：直接告诉用户什么情况该选哪个。 */
 const GALLERY_MODE_HINTS: Record<GalleryConfig["mode"], string> = {
-  auto: "推荐先用这个：先按选择器从详情页取 → 取不到再扫页面 script 里的图片数组 → 最后才请求剧照接口，命中一次就停。",
-  html: "只在详情页 HTML 里本来就有剧照地址（<a href> / <img src>）时用。点了才出现的、或接口返回的，别选这个。",
-  "ajax-html": "剧照由接口返回一段 HTML 时用：填接口地址（可用 {gid} 等变量），下面再填图片选择器与属性。",
+  auto: "推荐先用这个：先看上面「剧照规则」在详情页取到什么 → 取不到再扫页面 script 里的图片数组 → 最后才请求剧照接口，命中一次就停。",
+  html: "只认上面那条「剧照规则」，不做任何兜底。适用于详情页 HTML 里本来就有剧照地址的站点。",
+  "ajax-html": "剧照由接口返回一段 HTML 时用：填接口地址（可用 {gid} 等变量），返回的 HTML 会用上面那条「剧照规则」解析。",
   json: "剧照由接口返回 JSON 时用：除了接口地址，还要填「图片数组路径」和「单张图片字段」。",
 };
 
@@ -632,6 +631,14 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     patch((draft) => {
       const current: FieldRule = draft.detail.fields[key] || { ...EMPTY_RULE };
       draft.detail.fields[key] = { ...current, [field]: value } as FieldRule;
+    });
+  };
+
+  /** 修改剧照的点击规则列表（按索引修改 / 增删）。 */
+  const patchClicks = (updater: (steps: ClickStep[]) => ClickStep[]) => {
+    patch((draft) => {
+      const current = draft.detail.gallery || { ...DEFAULT_GALLERY };
+      draft.detail.gallery = { ...current, clicks: updater([...(current.clicks || [])]) };
     });
   };
 
@@ -1598,8 +1605,9 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             <div className="gallery-config-head">
               <strong>详情剧照</strong>
               <span>
-                剧照规则都在这里配：先按选择器从详情页取；点了按钮才出现的用「渲染后自动点击」；
-                独立接口返回的用「剧照接口」。配完可以点「测试剧照」单独验证。
+                剧照的选择器/属性就在上面那条「剧照规则」里配（留空会用内置默认选择器）；
+                点了按钮才出现的用「渲染后自动点击」，独立接口返回的用「剧照接口」。
+                配完点「测试剧照」可单独验证。
               </span>
             </div>
             <div className="rule-legend">
@@ -1611,6 +1619,10 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               <span>B64</span>
             </div>
             {renderDetailRuleRow("galleryUrls", "详情剧照（多张）", true)}
+            <p className="gallery-config-hint" style={{ margin: "2px 0 10px" }}>
+              这条规则同时用于详情页和剧照接口返回的 HTML；选择器留空时用内置默认
+              （类似 <code>#sample-waterfall a</code>、<code>.sample-box a</code> 的缩略图容器），属性默认取 <code>href</code>。
+            </p>
             <div className="form-grid">
               <div className="field">
                 <label>剧照获取方式</label>
@@ -1635,36 +1647,6 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 </p>
               </div>
               <div className="field">
-                <label>剧照图片选择器（留空时自动兜底模式用内置默认）</label>
-                <input
-                  value={gallery.selector}
-                  placeholder="a.sample-box"
-                  onChange={(e) =>
-                    patch((d) => {
-                      d.detail.gallery = {
-                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
-                        selector: e.target.value,
-                      };
-                    })
-                  }
-                />
-              </div>
-              <div className="field">
-                <label>从元素取哪个属性</label>
-                <input
-                  value={gallery.attr}
-                  placeholder="href / src / data-src"
-                  onChange={(e) =>
-                    patch((d) => {
-                      d.detail.gallery = {
-                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
-                        attr: e.target.value,
-                      };
-                    })
-                  }
-                />
-              </div>
-              <div className="field">
                 <label>script 兜底正则（留空用内置默认）</label>
                 <input
                   value={gallery.scriptRegex}
@@ -1679,41 +1661,86 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   }
                 />
               </div>
-              <div className="field">
-                <label>渲染后自动点击的选择器（留空不点击）</label>
-                <input
-                  value={gallery.clickSelector}
-                  placeholder="a.btn-gallery（需 Playwright 渲染）"
-                  onChange={(e) =>
-                    patch((d) => {
-                      d.detail.gallery = {
-                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
-                        clickSelector: e.target.value,
-                      };
-                    })
+              <div className="field" style={{ gridColumn: "1 / -1" }}>
+                <label>渲染后自动点击规则（按顺序执行，全部完成后才取最终 DOM）</label>
+                {(gallery.clicks || []).length === 0 && (
+                  <p className="gallery-config-hint" style={{ margin: "0 0 6px" }}>
+                    还没有规则。剧照要点「查看剧照」才出现时，在这里加一条；
+                    需要连点几次（先展开再切标签）就加多条。
+                  </p>
+                )}
+                {(gallery.clicks || []).map((step, idx) => (
+                  <div className="click-step" key={idx}>
+                    <span className="click-step-index">{idx + 1}</span>
+                    <input
+                      placeholder="按钮选择器，如 a.btn-gallery"
+                      value={step.selector}
+                      onChange={(e) =>
+                        patchClicks((steps) => {
+                          steps[idx] = { ...steps[idx], selector: e.target.value };
+                          return steps;
+                        })
+                      }
+                    />
+                    <label className="click-step-num">
+                      等待
+                      <input
+                        type="number"
+                        min={200}
+                        max={20000}
+                        step={100}
+                        value={step.waitMs}
+                        onChange={(e) =>
+                          patchClicks((steps) => {
+                            steps[idx] = { ...steps[idx], waitMs: Number(e.target.value) || 800 };
+                            return steps;
+                          })
+                        }
+                      />
+                      ms
+                    </label>
+                    <label className="click-step-num">
+                      休眠
+                      <input
+                        type="number"
+                        min={0}
+                        max={20000}
+                        step={100}
+                        value={step.sleepMs}
+                        onChange={(e) =>
+                          patchClicks((steps) => {
+                            steps[idx] = { ...steps[idx], sleepMs: Number(e.target.value) || 0 };
+                            return steps;
+                          })
+                        }
+                      />
+                      ms
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        patchClicks((steps) => steps.filter((_, i) => i !== idx))
+                      }
+                    >
+                      删除
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ marginTop: 6 }}
+                  onClick={() =>
+                    patchClicks((steps) => [
+                      ...steps,
+                      { selector: "", waitMs: 800, sleepMs: 0 },
+                    ])
                   }
-                />
+                >
+                  + 添加点击规则
+                </button>
               </div>
-              {gallery.clickSelector.trim() !== "" && (
-                <div className="field">
-                  <label>点击后等待（毫秒）</label>
-                  <input
-                    type="number"
-                    min={200}
-                    max={10000}
-                    step={100}
-                    value={gallery.clickWaitMs}
-                    onChange={(e) =>
-                      patch((d) => {
-                        d.detail.gallery = {
-                          ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
-                          clickWaitMs: Number(e.target.value) || 1200,
-                        };
-                      })
-                    }
-                  />
-                </div>
-              )}
               {gallery.mode !== "html" && (
                 <div className="field">
                   <label>剧照接口地址模板</label>

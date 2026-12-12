@@ -587,13 +587,14 @@ class CustomScraperService:
         proxy_url: str,
         timeout_ms: int,
         cookies: dict[str, str] | None = None,
-        click_selector: str = "",
-        click_wait_ms: int = 0,
+        click_steps: list[dict[str, Any]] | None = None,
+        click_report_out: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, str], str, str]:
         """调用可用的渲染引擎打开页面，返回 (HTML, cookies, UA, 引擎名)。"""
         errors: list[str] = []
         engines = self._render_engine_order(net, solver_url)
-        if click_selector.strip():
+        steps = [s for s in (click_steps or []) if str(s.get("selector") or "").strip()]
+        if steps:
             # 点击动作只有 Playwright 支持，FlareSolverr 点不了按钮
             if "playwright" not in engines:
                 raise RuntimeError(
@@ -611,10 +612,11 @@ class CustomScraperService:
                     }
                     if net.userAgent:
                         render_kwargs["user_agent"] = net.userAgent
-                    if click_selector.strip():
-                        render_kwargs["click_selector"] = click_selector.strip()
-                        render_kwargs["click_wait_ms"] = max(200, int(click_wait_ms or 1200))
+                    if steps:
+                        render_kwargs["click_steps"] = steps
                     page = await render_with_playwright(url, **render_kwargs)
+                    if click_report_out is not None and page.click_failed:
+                        click_report_out["clickFailed"] = page.click_failed
                     if not page.html.strip():
                         raise RuntimeError("返回了空页面")
                     # 把渲染拿到的会话持久化，后续直接请求可复用，减少挑战次数
@@ -655,8 +657,7 @@ class CustomScraperService:
         delay_ms: int | None = None,
         with_meta: bool = False,
         meta_out: dict[str, Any] | None = None,
-        click_selector: str = "",
-        click_wait_ms: int = 0,
+        click_steps: list[dict[str, Any]] | None = None,
     ) -> str | tuple[str, int, str, str]:
         net = definition.network
         headers = self._build_headers(definition, referer)
@@ -681,7 +682,7 @@ class CustomScraperService:
         # 强制渲染：内容由 JS 动态生成时，直接请求只能拿到空壳，先交给渲染引擎。
         # 引擎按 net.renderEngine 选择，auto 模式会在 Playwright / FlareSolverr 之间自动回退。
         # 需要“渲染后点击”时同样必须走渲染，否则点不到按钮。
-        need_click = bool(click_selector.strip())
+        need_click = bool(click_steps)
         if (net.forceRender or need_click) and method.upper() == "GET":
             try:
                 solved_html, solved_cookies, solved_ua, engine = await self._render_page(
@@ -691,8 +692,8 @@ class CustomScraperService:
                     proxy_url=proxy_url,
                     timeout_ms=max(timeout_sec * 1000, 30000),
                     cookies=cookies,
-                    click_selector=click_selector,
-                    click_wait_ms=click_wait_ms,
+                    click_steps=click_steps,
+                    click_report_out=meta_out,
                 )
             except Exception as exc:  # noqa: BLE001
                 # 明确要求渲染时不再静默退回普通请求，否则拿到的仍是未渲染的空壳
@@ -957,10 +958,13 @@ class CustomScraperService:
                     f"剧照模式是 {gallery.mode}，但剧照接口地址为空：剧照会取不到。"
                     "填上接口地址，或改成「自动兜底」让它先试详情页与 script。",
                 )
-            if gallery.enabled and gallery.clickSelector.strip() and not playwright_available():
+            has_click = bool(gallery.clickSelector.strip()) or any(
+                step.selector.strip() for step in gallery.clicks
+            )
+            if gallery.enabled and has_click and not playwright_available():
                 add(
                     "warning",
-                    "detail.gallery.clickSelector",
+                    "detail.gallery.clicks",
                     "已配置「渲染后自动点击」，但服务端没有可用的 Playwright："
                     "点击必须由 Playwright 执行，请先运行 "
                     "pip install playwright && playwright install chromium。",
@@ -1244,24 +1248,35 @@ class CustomScraperService:
                 break
         return result
 
+    def _gallery_rule(self, definition: CustomSourceDefinition) -> FieldRule:
+        """剧照的选择器/属性统一取 detail.fields["galleryUrls"]，没配时用内置默认。"""
+        rule = (definition.detail.fields or {}).get("galleryUrls")
+        if rule is not None and rule.selector.strip():
+            return FieldRule(
+                selector=rule.selector,
+                attr=rule.attr or "href",
+                regex=rule.regex,
+                decode=rule.decode,
+                multiple=True,
+            )
+        return FieldRule(
+            selector=_GALLERY_DEFAULT_SELECTOR,
+            attr="href",
+            multiple=True,
+        )
+
     def parse_gallery_html(
-        self, html: str, cfg: GalleryConfig, page_url: str
+        self, html: str, definition: CustomSourceDefinition, page_url: str
     ) -> list[str]:
-        """从 HTML 里按选择器取剧照地址。"""
+        """从 HTML 里按「剧照规则」取剧照地址（详情页或剧照接口返回的 HTML 都用它）。"""
         soup = BeautifulSoup(html, "lxml")
-        selector = cfg.selector.strip() or _GALLERY_DEFAULT_SELECTOR
+        rule = self._gallery_rule(definition)
         try:
-            nodes = soup.select(selector)
+            nodes = soup.select(rule.selector)
         except Exception as exc:
             raise ValueError(f"剧照选择器语法有误: {exc}") from exc
         if not nodes:
             return []
-        rule = FieldRule(
-            selector=selector,
-            attr=cfg.attr or "href",
-            multiple=True,
-            regex=cfg.regex,
-        )
         values = extract_value(soup, rule, page_url)
         return self._normalize_gallery_urls(
             _to_list(values), page_url, require_image=False
@@ -1304,15 +1319,35 @@ class CustomScraperService:
                     break
         return self._normalize_gallery_urls(values, page_url, require_image=False)
 
+    def _gallery_click_steps(self, definition: CustomSourceDefinition) -> list[dict[str, Any]]:
+        """详情页「渲染后自动点击」的规则列表（按配置顺序执行）。"""
+        gallery = definition.detail.gallery
+        if not gallery.enabled:
+            return []
+        steps = [
+            {
+                "selector": step.selector.strip(),
+                "waitMs": max(200, int(step.waitMs or 800)),
+                "sleepMs": max(0, int(step.sleepMs or 0)),
+            }
+            for step in gallery.clicks
+            if step.selector.strip()
+        ]
+        # 兼容旧配置：单条 clickSelector 视为唯一的一条规则
+        if not steps and gallery.clickSelector.strip():
+            steps.append(
+                {
+                    "selector": gallery.clickSelector.strip(),
+                    "waitMs": max(200, int(gallery.clickWaitMs or 1200)),
+                    "sleepMs": 0,
+                }
+            )
+        return steps
+
     def _detail_click_args(self, definition: CustomSourceDefinition) -> dict[str, Any]:
         """详情页需要「渲染后自动点击」时返回渲染参数，否则返回空 dict。"""
-        gallery = definition.detail.gallery
-        if not gallery.enabled or not gallery.clickSelector.strip():
-            return {}
-        return {
-            "click_selector": gallery.clickSelector.strip(),
-            "click_wait_ms": max(200, int(gallery.clickWaitMs or 1200)),
-        }
+        steps = self._gallery_click_steps(definition)
+        return {"click_steps": steps} if steps else {}
 
     async def _collect_gallery(
         self,
@@ -1339,15 +1374,12 @@ class CustomScraperService:
             mark("none")
             return []
 
-        # 1. 详情页静态 HTML（原有行为）
-        if cfg.mode in ("html", "auto") and (cfg.selector.strip() or cfg.mode == "auto"):
-            try:
-                urls = self.parse_gallery_html(detail_html, cfg, detail_url)
-            except ValueError:
-                urls = []
-            if urls:
-                mark("html")
-                return urls
+        # 1. 详情页 HTML：剧照规则（detail.fields["galleryUrls"]）在解析详情时已经跑过，
+        #    这里直接看结果，有就不再兜底，避免重复解析同一份 DOM。
+        existing = _to_list(detail_item.get("galleryUrls")) if detail_item else []
+        if existing and cfg.mode in ("html", "auto"):
+            mark("html")
+            return existing
 
         # 2. <script> 里的图片数组兜底（仅 auto 模式）
         if cfg.mode == "auto":
@@ -1400,7 +1432,7 @@ class CustomScraperService:
                 raise ValueError(f"剧照接口返回的不是有效 JSON: {exc}") from exc
             urls = self.parse_gallery_json(data, cfg, detail_url)
         else:
-            urls = self.parse_gallery_html(text, cfg, detail_url)
+            urls = self.parse_gallery_html(text, definition, detail_url)
         mark("request" if urls else "none")
         return urls
 
@@ -1551,10 +1583,10 @@ class CustomScraperService:
         defn = definition or CustomSourceDefinition()
         meta: dict[str, Any] = {}
         click_args = self._detail_click_args(defn)
-        note = ""
+        click_all_failed = False
         try:
             try:
-                # 配了「渲染后自动点击」时，预览也先点一下，方便看到点击后插入的结构
+                # 配了「渲染后自动点击」时，预览抓到的就是全部点击规则执行完的最终 DOM
                 html = await self._fetch_text(
                     url.strip(),
                     source_key="__wizard__",
@@ -1563,20 +1595,32 @@ class CustomScraperService:
                     **click_args,
                 )
             except RuntimeError as exc:
-                # 预览页可能不是详情页（列表页上找不到那个按钮），点击失败就退回不点击
-                if not click_args or "点击选择器失败" not in str(exc):
+                # 抓的可能不是详情页（页面上没有那个按钮）：退回不点击，但要说清楚
+                if not click_args or "点击规则全部失败" not in str(exc):
                     raise
                 html = await self._fetch_text(
                     url.strip(), source_key="__wizard__", definition=defn, meta_out=meta
                 )
-                note = "，未找到点击目标，已跳过点击"
+                click_all_failed = True
             engine = str(meta.get("engine") or "")
             suffix = f"（{engine} 渲染）" if engine else ""
+            click_note = ""
+            if click_args:
+                total = len(click_args["click_steps"])
+                failed_clicks = meta.get("clickFailed") or []
+                if click_all_failed:
+                    click_note = f"，但 {total} 条点击规则全部未命中，下面是未点击的页面"
+                else:
+                    click_note = f"，已按 {total} 条点击规则执行"
+                    if failed_clicks:
+                        click_note += f"（{len(failed_clicks)} 条未命中）"
+            message = f"抓取成功，共 {len(html)} 字符{suffix}{click_note}"
             return {
                 "ok": True,
-                "message": f"抓取成功，共 {len(html)} 字符{suffix}{note}",
+                "message": message,
                 "html": html,
                 "engine": engine,
+                "clickFailed": click_all_failed,
             }
         except Exception as exc:  # noqa: BLE001 - surfaced to wizard
             return {"ok": False, "message": f"抓取失败: {exc}", "html": "", "engine": ""}

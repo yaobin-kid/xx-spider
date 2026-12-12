@@ -314,6 +314,17 @@ class MagnetConfig(BaseModel):
     sizeBytesPath: str = "sizeBytes"
 
 
+class ClickStep(BaseModel):
+    """渲染后的一条点击规则：按顺序执行，全部执行完才取最终 DOM。"""
+
+    # 要点击的元素选择器（按钮 / 标签）
+    selector: str = ""
+    # 点击后等待多少毫秒，给 JS 插入内容留时间
+    waitMs: int = 800
+    # 这条规则执行完后的休眠毫秒数，用于逐级加载的场景
+    sleepMs: int = 0
+
+
 class GalleryConfig(BaseModel):
     """详情剧照：很多站点要点击按钮后才由 JS 动态插入，静态 HTML 里没有 img。
 
@@ -327,12 +338,8 @@ class GalleryConfig(BaseModel):
     enabled: bool = True
     # html 只解析详情页；ajax-html / json 只请求接口；auto 按上面的顺序兜底
     mode: Literal["html", "ajax-html", "json", "auto"] = "auto"
-    # 详情页（或接口返回 HTML）里的图片容器/链接选择器，留空用内置默认选择器
-    selector: str = ""
-    # 从元素上取哪个属性：href / src / data-src / data-image ...
-    attr: str = "href"
-    # 取值后再用正则截取（分组 1）
-    regex: str = ""
+    # 剧照的 CSS 选择器/属性统一用 detail.fields["galleryUrls"]（FieldRule）配置，
+    # 这里不再重复一份，避免两处规则不一致。
     # 剧照接口（复用磁力的请求模板与参数提取机制）
     request: MagnetRequest = Field(default_factory=MagnetRequest)
     vars: list[MagnetVar] = Field(default_factory=list)
@@ -341,10 +348,11 @@ class GalleryConfig(BaseModel):
     imagePath: str = ""
     # 从 <script> 里兜底提取图片地址的正则（分组 1），留空用内置默认
     scriptRegex: str = ""
-    # 渲染后自动点击：填按钮/标签选择器（如 a.btn-gallery），点完再取渲染后的 DOM。
+    # 渲染后自动点击：可配多条规则，按顺序执行，全部完成后才取最终 DOM。
     # 只有 Playwright 渲染支持点击，FlareSolverr 不支持。
+    clicks: list[ClickStep] = Field(default_factory=list)
+    # 兼容旧配置：clicks 为空时，这条等价于唯一的一条点击规则（界面已不再使用）
     clickSelector: str = ""
-    # 点击后等待多少毫秒再取 DOM（给 JS 插入内容留时间）
     clickWaitMs: int = 1200
 
 

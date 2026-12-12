@@ -1769,6 +1769,45 @@ th {
   padding: 6px 12px 10px;
 }
 
+/* 渲染后自动点击：多条规则列表 */
+.click-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  flex-wrap: wrap;
+}
+
+.click-step-index {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 11px;
+  color: var(--muted);
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.click-step > input {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+.click-step-num {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.click-step-num input {
+  width: 74px;
+}
+
 /* 测试剧照的缩略图 */
 .gallery-thumbs {
   display: grid;

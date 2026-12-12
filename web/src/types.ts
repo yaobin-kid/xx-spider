@@ -202,14 +202,21 @@ export interface TextReplaceRule {
   regex: boolean;
 }
 
+/** 渲染后的一条点击规则：按顺序执行，全部执行完才取最终 DOM。 */
+export interface ClickStep {
+  selector: string;
+  // 点击后等待毫秒（给 JS 插入内容）
+  waitMs: number;
+  // 该规则执行完后的休眠毫秒
+  sleepMs: number;
+}
+
 /** 详情剧照：站点常要点击按钮才由 JS 插入，或单独走接口返回。 */
 export interface GalleryConfig {
   enabled: boolean;
-  // auto 依次尝试：详情 HTML → script 正则 → 剧照接口
+  // auto 依次尝试：剧照规则（详情页 HTML）→ script 正则 → 剧照接口
   mode: "html" | "ajax-html" | "json" | "auto";
-  selector: string;
-  attr: string;
-  regex: string;
+  // CSS 选择器/属性统一用 detail.fields["galleryUrls"]（FieldRule），这里不重复
   request: {
     urlTemplate: string;
     method: "GET" | "POST";
@@ -220,7 +227,8 @@ export interface GalleryConfig {
   itemsPath: string;
   imagePath: string;
   scriptRegex: string;
-  // 渲染后自动点击：填按钮选择器，Playwright 点完再取 DOM（FlareSolverr 不支持）
+  // 渲染后自动点击：可配多条，按顺序执行（FlareSolverr 不支持）
+  clicks: ClickStep[];
   clickSelector: string;
   clickWaitMs: number;
 }

@@ -889,15 +889,21 @@ GALLERY_DETAIL_HTML = """
 """
 
 
-def _gallery_definition(gallery: dict[str, Any]) -> dict[str, Any]:
+def _gallery_definition(
+    gallery: dict[str, Any], gallery_rule: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "title": {"selector": "h1", "attr": "text"},
+        "code": {"selector": "p.code", "attr": "text"},
+    }
+    # 剧照的 CSS 选择器/属性统一放在 detail.fields["galleryUrls"]
+    if gallery_rule:
+        fields["galleryUrls"] = gallery_rule
     return {
         "baseUrl": "http://mock.local",
         "detail": {
             "enabled": True,
-            "fields": {
-                "title": {"selector": "h1", "attr": "text"},
-                "code": {"selector": "p.code", "attr": "text"},
-            },
+            "fields": fields,
             "magnets": {"mode": "html", "magnetSelector": "a[href^='magnet:']"},
             "gallery": gallery,
         },
@@ -938,14 +944,13 @@ def test_gallery_from_ajax_endpoint_when_button_clicked(test_client: TestClient)
     definition = _gallery_definition(
         {
             "mode": "ajax-html",
-            "selector": "a.photo",
-            "attr": "href",
             "request": {
                 "urlTemplate": "http://mock.local/ajax/gallery?gid={gid}",
                 "method": "GET",
             },
             "vars": [{"name": "gid", "source": "detail-html", "regex": "gid\\s*=\\s*(\\d+)"}],
-        }
+        },
+        {"selector": "a.photo", "attr": "href", "multiple": True},
     )
 
     resp = test_client.post(
@@ -1019,14 +1024,13 @@ def test_gallery_test_endpoint_reports_hit_step(test_client: TestClient) -> None
     definition = _gallery_definition(
         {
             "mode": "ajax-html",
-            "selector": "a.photo",
-            "attr": "href",
             "request": {
                 "urlTemplate": "http://mock.local/ajax/gallery?gid={gid}",
                 "method": "GET",
             },
             "vars": [{"name": "gid", "source": "detail-html", "regex": "gid\\s*=\\s*(\\d+)"}],
-        }
+        },
+        {"selector": "a.photo", "attr": "href", "multiple": True},
     )
     resp = test_client.post(
         "/api/custom-sources/test-gallery",
@@ -1065,11 +1069,13 @@ def test_gallery_render_click_selector(
     definition = _gallery_definition(
         {
             "mode": "html",
-            "selector": "#sample-waterfall a.sample-box",
-            "attr": "href",
-            "clickSelector": "a.btn-gallery",
-            "clickWaitMs": 900,
-        }
+            # 多条点击规则：先点开剧照，再切到「全部」标签，全部执行完才取 DOM
+            "clicks": [
+                {"selector": "a.btn-gallery", "waitMs": 900, "sleepMs": 300},
+                {"selector": "a.tab-all", "waitMs": 500, "sleepMs": 0},
+            ],
+        },
+        {"selector": "#sample-waterfall a.sample-box", "attr": "href", "multiple": True},
     )
     resp = test_client.post(
         "/api/custom-sources/test-detail",
@@ -1078,9 +1084,11 @@ def test_gallery_render_click_selector(
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    # 点击参数确实传给了渲染器
-    assert captured["click_selector"] == "a.btn-gallery"
-    assert captured["click_wait_ms"] == 900
+    # 点击规则按配置顺序、连同等待/休眠一起传给渲染器
+    assert captured["click_steps"] == [
+        {"selector": "a.btn-gallery", "waitMs": 900, "sleepMs": 300},
+        {"selector": "a.tab-all", "waitMs": 500, "sleepMs": 0},
+    ]
     # 点击后插入的剧照被解析出来
     assert body["fields"]["galleryUrls"] == [
         "http://mock.local/shots/1.jpg",

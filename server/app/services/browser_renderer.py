@@ -6,10 +6,13 @@ FlareSolverr 是外部服务；Playwright 在应用进程内直接驱动 Chromiu
 
 from __future__ import annotations
 
+import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -38,6 +41,8 @@ class RenderedPage:
     html: str
     cookies: dict[str, str]
     user_agent: str
+    # 未被点中的点击规则（不影响整体结果，但值得告诉用户）
+    click_failed: list[str] = field(default_factory=list)
 
 
 async def _wait_cf_challenge(page: Any, timeout_ms: int) -> None:
@@ -53,21 +58,24 @@ async def _wait_cf_challenge(page: Any, timeout_ms: int) -> None:
         await page.wait_for_timeout(1000)
 
 
-async def _click_and_wait(page: Any, selector: str, wait_ms: int) -> None:
-    """点击页面上的按钮/标签，等 JS 把动态内容（如剧照）插入 DOM。"""
-    try:
-        await page.click(selector, timeout=8000)
-    except Exception as exc:  # noqa: BLE001 - 选择器错误要让人看到，不能静默失败
-        raise RuntimeError(
-            f"点击选择器失败（{selector}）：确认按钮在渲染后的页面上可见，"
-            f"或改用更稳定的选择器。原始错误: {exc}"
-        ) from exc
-    await page.wait_for_timeout(max(200, int(wait_ms or 0)))
-    try:
-        # 点击后通常还会拉一次数据，尽量等它落定，超时也继续取当前 DOM
-        await page.wait_for_load_state("networkidle", timeout=8000)
-    except Exception:  # noqa: BLE001
-        pass
+async def _run_click_steps(page: Any, steps: list[dict[str, Any]]) -> list[str]:
+    """按顺序执行多条点击规则，返回失败信息（单条失败不中断后续规则）。"""
+    failed: list[str] = []
+    for step in steps:
+        selector = str(step.get("selector") or "").strip()
+        if not selector:
+            continue
+        try:
+            await page.click(selector, timeout=8000)
+        except Exception as exc:  # noqa: BLE001 - 单条点不到不影响后续规则
+            failed.append(f"{selector}: {exc}")
+            continue
+        wait_ms = max(200, int(step.get("waitMs") or 800))
+        await page.wait_for_timeout(wait_ms)
+        sleep_ms = max(0, int(step.get("sleepMs") or 0))
+        if sleep_ms > 0:
+            await page.wait_for_timeout(sleep_ms)
+    return failed
 
 
 def playwright_available() -> bool:
@@ -86,17 +94,18 @@ async def render_with_playwright(
     timeout_ms: int = 45000,
     user_agent: str = DEFAULT_UA,
     cookies: dict[str, str] | None = None,
-    click_selector: str = "",
-    click_wait_ms: int = 1200,
+    click_steps: list[dict[str, Any]] | None = None,
 ) -> RenderedPage:
     """用 Chromium 打开页面，等 DOM 渲染完成后返回 HTML、Cookie 与 UA。
 
     为了降低 Cloudflare 人机检测命中率：关闭自动化特征、带上已有 Cookie/UA、
     并等待挑战页自动通过。
 
-    ``click_selector`` 非空时，会先点一下该元素（很多站点点「查看剧照」才由 JS
-    把图片插进 DOM），等 ``click_wait_ms`` 毫秒后再取渲染后的 HTML。
+    ``click_steps`` 为点击规则列表（selector / waitMs / sleepMs）。多条规则按顺序
+    执行，**全部执行完才取最终 DOM** —— 有些站点要连点几次（先展开、再切 tab）才能
+    让剧照插进页面。
     """
+    steps = [step for step in (click_steps or []) if str(step.get("selector") or "").strip()]
     if not playwright_available():
         raise RuntimeError(_INSTALL_HINT)
     try:
@@ -149,12 +158,19 @@ async def render_with_playwright(
                     await page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 15000))
                 except Exception:  # noqa: BLE001 - 超时后仍继续取内容
                     pass
-                if click_selector.strip():
-                    await _click_and_wait(page, click_selector.strip(), click_wait_ms)
+                failed: list[str] = []
+                if steps:
+                    failed = await _run_click_steps(page, steps)
+                    if failed and len(failed) >= len(steps):
+                        raise RuntimeError("点击规则全部失败：" + "；".join(failed))
+                    if failed:
+                        logger.warning("部分点击规则未命中：%s", "；".join(failed))
                 html = await page.content()
                 cookies_map = {c["name"]: c["value"] for c in await context.cookies()}
                 ua = await page.evaluate("navigator.userAgent") or user_agent
-                return RenderedPage(html=html, cookies=cookies_map, user_agent=str(ua))
+                return RenderedPage(
+                    html=html, cookies=cookies_map, user_agent=str(ua), click_failed=failed
+                )
             finally:
                 await browser.close()
     except RuntimeError:
