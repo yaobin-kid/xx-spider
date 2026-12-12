@@ -472,11 +472,22 @@ export function SettingsView({ onToast }: Props) {
   };
 
   /** 采集是阻塞调用，只能轮询进度快照来展示“跑到第几页、第几条”。 */
+  const sawRunningRef = useRef(false);
   const startProgressPolling = () => {
     stopProgressPolling();
+    sawRunningRef.current = false;
     const tick = async () => {
       try {
-        setProgress(await getScrapeProgress());
+        const snapshot = await getScrapeProgress();
+        setProgress(snapshot);
+        if (snapshot.running) {
+          sawRunningRef.current = true;
+        } else if (sawRunningRef.current) {
+          // 后端任务已结束：停止轮询并清掉“正在采集”的界面状态
+          stopProgressPolling();
+          setCollectingId(null);
+          setBatchRunning(false);
+        }
       } catch {
         // 轮询失败不影响采集本身，下一次继续
       }
@@ -484,6 +495,28 @@ export function SettingsView({ onToast }: Props) {
     void tick();
     progressTimerRef.current = window.setInterval(tick, 900);
   };
+
+  // 刷新页面后恢复进行中的采集（单源或批量），后端任务仍在跑，进度不应丢
+  useEffect(() => {
+    let cancelled = false;
+    getScrapeProgress()
+      .then((snapshot) => {
+        if (cancelled || !snapshot.running) return;
+        setProgress(snapshot);
+        if (snapshot.sourceId) {
+          setCollectingId(snapshot.sourceId);
+        } else {
+          setBatchRunning(true);
+        }
+        startProgressPolling();
+      })
+      .catch(() => {
+        // 没有正在进行的采集时不用展示任何东西
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => stopProgressPolling, []);
 

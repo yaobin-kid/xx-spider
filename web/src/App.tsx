@@ -66,6 +66,9 @@ export function App() {
   /** 采集是阻塞接口，这里轮询进度快照来显示“跑到第几页”。 */
   const [scrapeProgress, setScrapeProgress] = useState<ScrapeProgress | null>(null);
   const progressTimerRef = useRef<number | null>(null);
+  /** 只有先看到过 running=true，后面的 running=false 才代表“本次采集结束”。
+      否则点下采集的瞬间会读到上一次的旧快照，误判为已结束而立刻停止轮询。 */
+  const sawRunningRef = useRef(false);
 
   const [selectedMovieId, setSelectedMovieId] = useState<number | null>(null);
   // 相似影片板块：同番号跨采集源分组，便于批量清理
@@ -217,9 +220,18 @@ export function App() {
 
   const startProgressPolling = () => {
     stopProgressPolling();
+    sawRunningRef.current = false;
     const tick = async () => {
       try {
-        setScrapeProgress(await getScrapeProgress());
+        const snapshot = await getScrapeProgress();
+        setScrapeProgress(snapshot);
+        if (snapshot.running) {
+          sawRunningRef.current = true;
+        } else if (sawRunningRef.current) {
+          // 后端任务已结束：停止轮询并收起进度条
+          stopProgressPolling();
+          setScraping(false);
+        }
       } catch {
         // 轮询失败不影响采集本身
       }
@@ -227,6 +239,33 @@ export function App() {
     void tick();
     progressTimerRef.current = window.setInterval(tick, 900);
   };
+
+  /**
+   * 刷新页面 / 重新登录后恢复进行中的采集进度：
+   * 采集请求虽然由旧页面发起，但后端任务仍在跑，进度快照也还在内存里。
+   */
+  useEffect(() => {
+    if (!user) {
+      stopProgressPolling();
+      return;
+    }
+    let cancelled = false;
+    getScrapeProgress()
+      .then((snapshot) => {
+        if (cancelled) return;
+        if (snapshot.running) {
+          setScrapeProgress(snapshot);
+          setScraping(true);
+          startProgressPolling();
+        }
+      })
+      .catch(() => {
+        // 拿不到进度不影响正常浏览
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   useEffect(() => stopProgressPolling, []);
 
