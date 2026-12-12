@@ -314,11 +314,46 @@ class MagnetConfig(BaseModel):
     sizeBytesPath: str = "sizeBytes"
 
 
+class GalleryConfig(BaseModel):
+    """详情剧照：很多站点要点击按钮后才由 JS 动态插入，静态 HTML 里没有 img。
+
+    处理顺序（mode=auto 时）：
+    1. 详情页静态 HTML 用 selector 取（原有行为，留空则不取）；
+    2. 从详情页 <script> 里用 scriptRegex 正则兜底（图片数组常写在这里）；
+    3. 以上都为空时，请求 request.urlTemplate 指向的剧照接口，按 HTML 或 JSON 解析。
+    任一步取到结果就返回，避免多余请求。
+    """
+
+    enabled: bool = True
+    # html 只解析详情页；ajax-html / json 只请求接口；auto 按上面的顺序兜底
+    mode: Literal["html", "ajax-html", "json", "auto"] = "auto"
+    # 详情页（或接口返回 HTML）里的图片容器/链接选择器，留空用内置默认选择器
+    selector: str = ""
+    # 从元素上取哪个属性：href / src / data-src / data-image ...
+    attr: str = "href"
+    # 取值后再用正则截取（分组 1）
+    regex: str = ""
+    # 剧照接口（复用磁力的请求模板与参数提取机制）
+    request: MagnetRequest = Field(default_factory=MagnetRequest)
+    vars: list[MagnetVar] = Field(default_factory=list)
+    # 接口返回 JSON 时：图片数组路径 / 单张图片字段
+    itemsPath: str = ""
+    imagePath: str = ""
+    # 从 <script> 里兜底提取图片地址的正则（分组 1），留空用内置默认
+    scriptRegex: str = ""
+    # 渲染后自动点击：填按钮/标签选择器（如 a.btn-gallery），点完再取渲染后的 DOM。
+    # 只有 Playwright 渲染支持点击，FlareSolverr 不支持。
+    clickSelector: str = ""
+    # 点击后等待多少毫秒再取 DOM（给 JS 插入内容留时间）
+    clickWaitMs: int = 1200
+
+
 class DetailConfig(BaseModel):
     enabled: bool = True
     urlTemplate: str = ""
     fields: dict[str, FieldRule] = Field(default_factory=dict)
     magnets: MagnetConfig = Field(default_factory=MagnetConfig)
+    gallery: GalleryConfig = Field(default_factory=GalleryConfig)
 
 
 class CustomNetworkConfig(BaseModel):

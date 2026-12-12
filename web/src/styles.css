@@ -1698,6 +1698,39 @@ th {
   color: var(--text);
 }
 
+/* 详情剧照配置：独立一块，避免和磁力规则混在一起看不出层级 */
+.gallery-config {
+  margin: 14px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.gallery-config-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 10px;
+}
+
+.gallery-config-head strong {
+  font-size: 13px;
+}
+
+.gallery-config-head span {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.gallery-config-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
 /* 规则行：卡片化，避免六个输入框挤成一条 */
 .cs-wizard .rule-legend {
   display: grid;

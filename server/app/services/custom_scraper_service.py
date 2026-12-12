@@ -40,6 +40,7 @@ from ..models import (
     CustomSourcePayload,
     CustomSourceUpdatePayload,
     FieldRule,
+    GalleryConfig,
     MagnetConfig,
     MagnetRule,
     TextReplaceRule,
@@ -50,6 +51,19 @@ from .network_service import NetworkService
 logger = logging.getLogger(__name__)
 
 _BASE64_ATOB_RE = re.compile(r"atob\(\s*['\"]([A-Za-z0-9+/=\s]+)['\"]\s*\)")
+
+# 剧照兜底：站点常把图片数组写进 <script>（点击按钮时才渲染成 DOM），这里直接正则捞出来。
+# 允许相对路径（如 "/p/1.jpg"），统一在 normalize 阶段补成绝对地址。
+_GALLERY_SCRIPT_RE = (
+    r"""["']([^"'\s<>]{2,}?\.(?:jpe?g|png|webp|gif|avif)(?:\?[^"'\s]*)?)["']"""
+)
+
+# 未填剧照选择器时的默认取值范围（缩略图瀑布流 / 样本图容器）
+_GALLERY_DEFAULT_SELECTOR = (
+    "#sample-waterfall a, div.sample-box a, .sample-box a, .gallery a, .thumbnails a"
+)
+
+_IMAGE_EXT_RE = re.compile(r"\.(?:jpe?g|png|webp|gif|avif)(?:\?|$)", re.IGNORECASE)
 
 
 def _inline_decoded_html(text: str) -> str:
@@ -573,10 +587,21 @@ class CustomScraperService:
         proxy_url: str,
         timeout_ms: int,
         cookies: dict[str, str] | None = None,
+        click_selector: str = "",
+        click_wait_ms: int = 0,
     ) -> tuple[str, dict[str, str], str, str]:
         """调用可用的渲染引擎打开页面，返回 (HTML, cookies, UA, 引擎名)。"""
         errors: list[str] = []
-        for name in self._render_engine_order(net, solver_url):
+        engines = self._render_engine_order(net, solver_url)
+        if click_selector.strip():
+            # 点击动作只有 Playwright 支持，FlareSolverr 点不了按钮
+            if "playwright" not in engines:
+                raise RuntimeError(
+                    "「渲染后自动点击」需要 Playwright：请先安装 "
+                    "pip install playwright && playwright install chromium"
+                )
+            engines = ["playwright"]
+        for name in engines:
             try:
                 if name == "playwright":
                     render_kwargs: dict[str, Any] = {
@@ -586,6 +611,9 @@ class CustomScraperService:
                     }
                     if net.userAgent:
                         render_kwargs["user_agent"] = net.userAgent
+                    if click_selector.strip():
+                        render_kwargs["click_selector"] = click_selector.strip()
+                        render_kwargs["click_wait_ms"] = max(200, int(click_wait_ms or 1200))
                     page = await render_with_playwright(url, **render_kwargs)
                     if not page.html.strip():
                         raise RuntimeError("返回了空页面")
@@ -627,6 +655,8 @@ class CustomScraperService:
         delay_ms: int | None = None,
         with_meta: bool = False,
         meta_out: dict[str, Any] | None = None,
+        click_selector: str = "",
+        click_wait_ms: int = 0,
     ) -> str | tuple[str, int, str, str]:
         net = definition.network
         headers = self._build_headers(definition, referer)
@@ -650,7 +680,9 @@ class CustomScraperService:
 
         # 强制渲染：内容由 JS 动态生成时，直接请求只能拿到空壳，先交给渲染引擎。
         # 引擎按 net.renderEngine 选择，auto 模式会在 Playwright / FlareSolverr 之间自动回退。
-        if net.forceRender and method.upper() == "GET":
+        # 需要“渲染后点击”时同样必须走渲染，否则点不到按钮。
+        need_click = bool(click_selector.strip())
+        if (net.forceRender or need_click) and method.upper() == "GET":
             try:
                 solved_html, solved_cookies, solved_ua, engine = await self._render_page(
                     url,
@@ -659,6 +691,8 @@ class CustomScraperService:
                     proxy_url=proxy_url,
                     timeout_ms=max(timeout_sec * 1000, 30000),
                     cookies=cookies,
+                    click_selector=click_selector,
+                    click_wait_ms=click_wait_ms,
                 )
             except Exception as exc:  # noqa: BLE001
                 # 明确要求渲染时不再静默退回普通请求，否则拿到的仍是未渲染的空壳
@@ -911,6 +945,26 @@ class CustomScraperService:
                     "detail.magnets.request.urlTemplate",
                     f"磁力模式是 {magnets.mode}，但磁力接口地址为空：无法请求到磁力数据。",
                 )
+            gallery = detail.gallery
+            if (
+                gallery.enabled
+                and gallery.mode in ("ajax-html", "json")
+                and not gallery.request.urlTemplate.strip()
+            ):
+                add(
+                    "warning",
+                    "detail.gallery.request.urlTemplate",
+                    f"剧照模式是 {gallery.mode}，但剧照接口地址为空：剧照会取不到。"
+                    "填上接口地址，或改成「自动兜底」让它先试详情页与 script。",
+                )
+            if gallery.enabled and gallery.clickSelector.strip() and not playwright_available():
+                add(
+                    "warning",
+                    "detail.gallery.clickSelector",
+                    "已配置「渲染后自动点击」，但服务端没有可用的 Playwright："
+                    "点击必须由 Playwright 执行，请先运行 "
+                    "pip install playwright && playwright install chromium。",
+                )
 
         return issues
 
@@ -996,7 +1050,7 @@ class CustomScraperService:
 
     def _resolve_vars(
         self,
-        cfg: MagnetConfig,
+        cfg: MagnetConfig | GalleryConfig,
         *,
         detail_html: str,
         detail_item: dict[str, Any],
@@ -1165,6 +1219,175 @@ class CustomScraperService:
             magnets.append({"uri": uri, "name": name, "sizeText": size_text, "sizeBytes": size_bytes})
         return magnets
 
+    # ------------------------------------------------------------------
+    # 详情剧照（点击按钮后才动态插入 / 单独接口返回）
+    # ------------------------------------------------------------------
+    def _normalize_gallery_urls(
+        self, values: list[Any], base_url: str, *, require_image: bool = True
+    ) -> list[str]:
+        """去重、补全相对地址；script 兜底时额外要求看起来像图片地址。"""
+        result: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            text = _to_text(value).strip()
+            if not text:
+                continue
+            if not text.startswith(("http://", "https://", "//")):
+                text = urljoin(base_url, text)
+            if require_image and not _IMAGE_EXT_RE.search(text):
+                continue
+            if text in seen:
+                continue
+            seen.add(text)
+            result.append(text)
+            if len(result) >= 60:
+                break
+        return result
+
+    def parse_gallery_html(
+        self, html: str, cfg: GalleryConfig, page_url: str
+    ) -> list[str]:
+        """从 HTML 里按选择器取剧照地址。"""
+        soup = BeautifulSoup(html, "lxml")
+        selector = cfg.selector.strip() or _GALLERY_DEFAULT_SELECTOR
+        try:
+            nodes = soup.select(selector)
+        except Exception as exc:
+            raise ValueError(f"剧照选择器语法有误: {exc}") from exc
+        if not nodes:
+            return []
+        rule = FieldRule(
+            selector=selector,
+            attr=cfg.attr or "href",
+            multiple=True,
+            regex=cfg.regex,
+        )
+        values = extract_value(soup, rule, page_url)
+        return self._normalize_gallery_urls(
+            _to_list(values), page_url, require_image=False
+        )
+
+    def parse_gallery_script(self, html: str, cfg: GalleryConfig, page_url: str) -> list[str]:
+        """兜底：从 <script> 里的图片数组直接正则提取（点击才插入 DOM 的站点常这么存）。"""
+        pattern = cfg.scriptRegex.strip() or _GALLERY_SCRIPT_RE
+        try:
+            matches = re.findall(pattern, html)
+        except re.error:
+            return []
+        values: list[Any] = []
+        for match in matches:
+            values.append(match if isinstance(match, str) else next((m for m in match if m), ""))
+        return self._normalize_gallery_urls(values, page_url)
+
+    def parse_gallery_json(self, data: Any, cfg: GalleryConfig, page_url: str) -> list[str]:
+        items = get_json_path(data, cfg.itemsPath) if cfg.itemsPath else data
+        if items is None:
+            return []
+        if isinstance(items, (str, dict)):
+            items = [items]
+        if not isinstance(items, list):
+            return []
+        values: list[Any] = []
+        for entry in items:
+            if isinstance(entry, str):
+                values.append(entry)
+                continue
+            if not isinstance(entry, dict):
+                continue
+            if cfg.imagePath:
+                values.append(get_json_path(entry, cfg.imagePath))
+                continue
+            # 没配字段时，取该条里第一个看起来像图片地址的值
+            for value in entry.values():
+                if isinstance(value, str) and _IMAGE_EXT_RE.search(value):
+                    values.append(value)
+                    break
+        return self._normalize_gallery_urls(values, page_url, require_image=False)
+
+    def _detail_click_args(self, definition: CustomSourceDefinition) -> dict[str, Any]:
+        """详情页需要「渲染后自动点击」时返回渲染参数，否则返回空 dict。"""
+        gallery = definition.detail.gallery
+        if not gallery.enabled or not gallery.clickSelector.strip():
+            return {}
+        return {
+            "click_selector": gallery.clickSelector.strip(),
+            "click_wait_ms": max(200, int(gallery.clickWaitMs or 1200)),
+        }
+
+    async def _collect_gallery(
+        self,
+        definition: CustomSourceDefinition,
+        *,
+        source_key: str,
+        detail_html: str,
+        detail_item: dict[str, Any],
+        list_item: dict[str, Any],
+        detail_url: str,
+    ) -> list[str]:
+        """按「静态 HTML → script 正则 → 剧照接口」的顺序兜底取剧照。"""
+        cfg = definition.detail.gallery
+        if not cfg.enabled:
+            return []
+
+        # 1. 详情页静态 HTML（原有行为）
+        if cfg.mode in ("html", "auto") and (cfg.selector.strip() or cfg.mode == "auto"):
+            try:
+                urls = self.parse_gallery_html(detail_html, cfg, detail_url)
+            except ValueError:
+                urls = []
+            if urls:
+                return urls
+
+        # 2. <script> 里的图片数组兜底（仅 auto 模式）
+        if cfg.mode == "auto":
+            urls = self.parse_gallery_script(detail_html, cfg, detail_url)
+            # script 里通常也带着封面图，排除掉；只剩 1 张时视为误命中，不采用
+            cover = _to_text(detail_item.get("coverUrl") or list_item.get("coverUrl") or "").strip()
+            if cover:
+                urls = [u for u in urls if u != cover]
+            if len(urls) >= 2:
+                return urls
+
+        if cfg.mode == "html" or not cfg.request.urlTemplate.strip():
+            return []
+
+        # 3. 剧照接口（复用磁力的参数提取与请求模板）
+        # 剧照接口多半和磁力接口共用同一批参数（gid / uc ...），没单独配置时直接复用磁力的变量
+        vars_cfg = cfg if cfg.vars else definition.detail.magnets
+        mapping = self._resolve_vars(
+            vars_cfg,
+            detail_html=detail_html,
+            detail_item=detail_item,
+            list_item=list_item,
+            detail_url=detail_url,
+        )
+        mapping["baseUrl"] = definition.baseUrl.strip() or detail_url
+        url = self._substitute(cfg.request.urlTemplate, mapping)
+        if not url:
+            return []
+        url = urljoin(detail_url, str(url))
+        headers = {
+            k: str(self._substitute(v, mapping))
+            for k, v in (cfg.request.headers or {}).items()
+        }
+        body = self._substitute(cfg.request.body, mapping) if cfg.request.body else None
+        text = await self._fetch_text(
+            str(url),
+            source_key=source_key,
+            definition=definition,
+            referer=detail_url,
+            method=cfg.request.method,
+            body=body if isinstance(body, dict) else None,
+            extra_headers=headers,
+        )
+        if cfg.mode == "json":
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"剧照接口返回的不是有效 JSON: {exc}") from exc
+            return self.parse_gallery_json(data, cfg, detail_url)
+        return self.parse_gallery_html(text, cfg, detail_url)
+
     async def _collect_magnets(
         self,
         definition: CustomSourceDefinition,
@@ -1248,6 +1471,7 @@ class CustomScraperService:
             source_key=source_id,
             definition=definition,
             referer=target_url,
+            **self._detail_click_args(definition),
         )
         detail = self.parse_detail_html(html, target_url, definition)
         # 列表页已有的字段作为兜底，详情页抓到的非空字段优先
@@ -1267,6 +1491,19 @@ class CustomScraperService:
             list_item=item_ctx,
             detail_url=target_url,
         )
+        # 剧照：静态 HTML 取不到时再去请求剧照接口 / 扫 script，取到才覆盖
+        gallery_urls = await self._collect_gallery(
+            definition,
+            source_key=source_id,
+            detail_html=html,
+            detail_item=merged,
+            list_item=item_ctx,
+            detail_url=target_url,
+        )
+        if gallery_urls:
+            # 规则字段已经抓到更多时保留原结果，避免被 script 兜底误覆盖
+            if len(gallery_urls) > len(_to_list(merged.get("galleryUrls"))):
+                merged["galleryUrls"] = gallery_urls
         return {"sourceId": source_id, "page": 1, "hasMore": False, "items": [merged]}
 
     async def execute(self, source_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1297,15 +1534,31 @@ class CustomScraperService:
             return {"ok": False, "message": "请输入要抓取的 URL", "html": ""}
         defn = definition or CustomSourceDefinition()
         meta: dict[str, Any] = {}
+        click_args = self._detail_click_args(defn)
+        note = ""
         try:
-            html = await self._fetch_text(
-                url.strip(), source_key="__wizard__", definition=defn, meta_out=meta
-            )
+            try:
+                # 配了「渲染后自动点击」时，预览也先点一下，方便看到点击后插入的结构
+                html = await self._fetch_text(
+                    url.strip(),
+                    source_key="__wizard__",
+                    definition=defn,
+                    meta_out=meta,
+                    **click_args,
+                )
+            except RuntimeError as exc:
+                # 预览页可能不是详情页（列表页上找不到那个按钮），点击失败就退回不点击
+                if not click_args or "点击选择器失败" not in str(exc):
+                    raise
+                html = await self._fetch_text(
+                    url.strip(), source_key="__wizard__", definition=defn, meta_out=meta
+                )
+                note = "，未找到点击目标，已跳过点击"
             engine = str(meta.get("engine") or "")
             suffix = f"（{engine} 渲染）" if engine else ""
             return {
                 "ok": True,
-                "message": f"抓取成功，共 {len(html)} 字符{suffix}",
+                "message": f"抓取成功，共 {len(html)} 字符{suffix}{note}",
                 "html": html,
                 "engine": engine,
             }
@@ -1356,7 +1609,10 @@ class CustomScraperService:
             if not detail_url.strip():
                 return {"ok": False, "message": "请填写详情页 URL 或先测试列表规则", "fields": {}}
             html = await self._fetch_text(
-                detail_url.strip(), source_key="__wizard__", definition=definition
+                detail_url.strip(),
+                source_key="__wizard__",
+                definition=definition,
+                **self._detail_click_args(definition),
             )
             detail = self.parse_detail_html(html, detail_url.strip(), definition)
             magnets = await self._collect_magnets(
@@ -1368,11 +1624,23 @@ class CustomScraperService:
                 detail_url=detail_url.strip(),
             )
             detail["magnets"] = magnets
+            # 剧照：让向导能直接看到“点击后才出现”的图片有没有被兜底抓到
+            gallery_urls = await self._collect_gallery(
+                definition,
+                source_key="__wizard__",
+                detail_html=html,
+                detail_item=detail,
+                list_item=list_item or {},
+                detail_url=detail_url.strip(),
+            )
+            if gallery_urls and len(gallery_urls) > len(_to_list(detail.get("galleryUrls"))):
+                detail["galleryUrls"] = gallery_urls
             expected = ("code", "title", "actors", "tags", "releaseDate", "studio", "coverUrl")
             missing = [key for key in expected if not detail.get(key)]
             return {
                 "ok": bool(detail.get("title") or detail.get("code")),
-                "message": f"详情规则命中，提取到 {len(magnets)} 条磁力",
+                "message": f"详情规则命中，提取到 {len(magnets)} 条磁力"
+                + (f"，{len(gallery_urls)} 张剧照" if gallery_urls else ""),
                 "fields": detail,
                 "magnets": magnets,
                 "missingFields": missing,

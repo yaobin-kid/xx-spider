@@ -53,6 +53,23 @@ async def _wait_cf_challenge(page: Any, timeout_ms: int) -> None:
         await page.wait_for_timeout(1000)
 
 
+async def _click_and_wait(page: Any, selector: str, wait_ms: int) -> None:
+    """点击页面上的按钮/标签，等 JS 把动态内容（如剧照）插入 DOM。"""
+    try:
+        await page.click(selector, timeout=8000)
+    except Exception as exc:  # noqa: BLE001 - 选择器错误要让人看到，不能静默失败
+        raise RuntimeError(
+            f"点击选择器失败（{selector}）：确认按钮在渲染后的页面上可见，"
+            f"或改用更稳定的选择器。原始错误: {exc}"
+        ) from exc
+    await page.wait_for_timeout(max(200, int(wait_ms or 0)))
+    try:
+        # 点击后通常还会拉一次数据，尽量等它落定，超时也继续取当前 DOM
+        await page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def playwright_available() -> bool:
     """Playwright 包是否可导入（不检查浏览器内核是否已下载）。"""
     try:
@@ -69,11 +86,16 @@ async def render_with_playwright(
     timeout_ms: int = 45000,
     user_agent: str = DEFAULT_UA,
     cookies: dict[str, str] | None = None,
+    click_selector: str = "",
+    click_wait_ms: int = 1200,
 ) -> RenderedPage:
     """用 Chromium 打开页面，等 DOM 渲染完成后返回 HTML、Cookie 与 UA。
 
     为了降低 Cloudflare 人机检测命中率：关闭自动化特征、带上已有 Cookie/UA、
     并等待挑战页自动通过。
+
+    ``click_selector`` 非空时，会先点一下该元素（很多站点点「查看剧照」才由 JS
+    把图片插进 DOM），等 ``click_wait_ms`` 毫秒后再取渲染后的 HTML。
     """
     if not playwright_available():
         raise RuntimeError(_INSTALL_HINT)
@@ -127,6 +149,8 @@ async def render_with_playwright(
                     await page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 15000))
                 except Exception:  # noqa: BLE001 - 超时后仍继续取内容
                     pass
+                if click_selector.strip():
+                    await _click_and_wait(page, click_selector.strip(), click_wait_ms)
                 html = await page.content()
                 cookies_map = {c["name"]: c["value"] for c in await context.cookies()}
                 ua = await page.evaluate("navigator.userAgent") or user_agent

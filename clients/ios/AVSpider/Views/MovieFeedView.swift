@@ -382,6 +382,8 @@ struct MovieFeedView: View {
     @State private var showSettings = false
     /// 采集进度：采集接口是阻塞调用，靠轮询快照显示“跑到第几页”
     @State private var scrapeProgress: ScrapeProgress?
+    /// 自动加载更多失败后置 true，暂停自动触发，避免反复弹错误
+    @State private var loadMoreFailed = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -435,17 +437,36 @@ struct MovieFeedView: View {
                             .padding(.bottom, 24)
 
                             if movies.count < totalMovies {
-                                Button {
-                                    Task { await loadMore() }
-                                } label: {
-                                    Text(loading ? "加载中..." : "加载更多 (\(movies.count)/\(totalMovies))")
-                                        .font(.subheadline.weight(.medium))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
+                                // 滑到列表末尾自动加载下一页；这个 onAppear 就是“已到底”的信号，
+                                // 下面的按钮只作为加载失败时的手动兜底。
+                                Group {
+                                    if loading {
+                                        HStack(spacing: 6) {
+                                            ProgressView().controlSize(.small)
+                                            Text("正在加载更多…")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    } else {
+                                        Button {
+                                            Task { await loadMore() }
+                                        } label: {
+                                            Text("加载更多 (\(movies.count)/\(totalMovies))")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
-                                .buttonStyle(.bordered)
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, 30)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
+                                .padding(.bottom, 24)
+                                .onAppear {
+                                    // 加载失败后不再自动重试，避免一直弹错误；点按钮可手动重试
+                                    if !loadMoreFailed {
+                                        Task { await loadMore() }
+                                    }
+                                }
                             }
                         }
                     }
@@ -722,6 +743,7 @@ struct MovieFeedView: View {
             movies = res.items
             currentPage = 1
             totalMovies = res.total
+            loadMoreFailed = false
         } catch {
             showToast(error.localizedDescription)
         }
@@ -769,8 +791,7 @@ struct MovieFeedView: View {
         defer { loading = false }
 
         let nextPage = currentPage + 1
-        do {
-            if sources.isEmpty {
+        do {            if sources.isEmpty {
                 sources = try await api.fetchSources(forceRefresh: true)
             }
             let res = try await api.fetchMovies(
@@ -786,7 +807,10 @@ struct MovieFeedView: View {
             movies.append(contentsOf: res.items.filter { !existing.contains($0.id) })
             currentPage = nextPage
             totalMovies = res.total
+            loadMoreFailed = false
         } catch {
+            // 失败后先停掉自动加载，避免哨兵一直可见导致反复报错
+            loadMoreFailed = true
             showToast(error.localizedDescription)
         }
     }

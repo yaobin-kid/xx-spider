@@ -49,6 +49,12 @@ export function App() {
   const [movies, setMovies] = useState<MovieSummary[]>([]);
   const [totalMovies, setTotalMovies] = useState(0);
   const [page, setPage] = useState(1);
+  /** 后端已经给不出新数据时置 false，避免无限滚动一直空转请求 */
+  const [hasMore, setHasMore] = useState(true);
+  /** 上一次自动加载失败后暂停自动触发，避免报错时无限重试；点“重试”恢复 */
+  const [loadMoreBlocked, setLoadMoreBlocked] = useState(false);
+  /** 列表底部的哨兵元素：进入视口就自动加载下一页 */
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [sources, setSources] = useState<Array<{ id: string; name: string }>>([]);
   const [sourceFilter, setSourceFilter] = useState("");
@@ -100,12 +106,14 @@ export function App() {
     setMovies(res.items);
     setTotalMovies(res.total);
     setPage(1);
+    setHasMore(res.items.length > 0);
+    setLoadMoreBlocked(false);
     setSources(src.items);
   };
 
   /** 首页“加载更多”：追加下一页，避免只能看到第一页的 24 条。 */
   const loadMoreMovies = async () => {
-    if (loadingMore || movies.length >= totalMovies) return;
+    if (loadingMore || !hasMore || movies.length >= totalMovies) return;
     setLoadingMore(true);
     try {
       const res = await listMovies({
@@ -119,12 +127,44 @@ export function App() {
       setMovies((prev) => [...prev, ...res.items]);
       setTotalMovies(res.total);
       setPage(page + 1);
+      // 后端返回空页说明已经到底，避免滑动到底时反复空请求
+      if (res.items.length === 0) setHasMore(false);
+      setLoadMoreBlocked(false);
     } catch (e) {
       showToast(e instanceof Error ? e.message : "加载更多失败");
+      // 失败后先停掉自动加载，避免哨兵一直可见导致反复报错
+      setLoadMoreBlocked(true);
     } finally {
       setLoadingMore(false);
     }
   };
+
+  // 滑动到列表末尾自动加载下一页（哨兵进入视口即触发），按钮作为兜底
+  useEffect(() => {
+    const node = loadMoreRef.current;
+    if (!node || !hasMore || loadMoreBlocked || movies.length >= totalMovies) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreMovies();
+        }
+      },
+      { rootMargin: "300px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [
+    movies.length,
+    totalMovies,
+    loadingMore,
+    hasMore,
+    loadMoreBlocked,
+    page,
+    tab,
+    sourceFilter,
+    statusFilter,
+    keyword,
+  ]);
 
   const refreshHistory = async () => {
     const res = await listDownloadHistory();
@@ -484,6 +524,7 @@ export function App() {
 
             {movies.length > 0 && (
               <div
+                ref={loadMoreRef}
                 style={{
                   display: "flex",
                   flexDirection: "column",
@@ -495,14 +536,19 @@ export function App() {
                 <span style={{ fontSize: 12, color: "var(--muted)" }}>
                   已加载 {movies.length} / {totalMovies} 部
                 </span>
-                {movies.length < totalMovies && (
+                {hasMore && movies.length < totalMovies ? (
                   <button
                     className="btn btn-secondary"
                     disabled={loadingMore}
-                    onClick={loadMoreMovies}
+                    onClick={() => {
+                      setLoadMoreBlocked(false);
+                      void loadMoreMovies();
+                    }}
                   >
-                    {loadingMore ? "加载中..." : "加载更多"}
+                    {loadingMore ? "加载中..." : loadMoreBlocked ? "重试加载更多" : "加载更多"}
                   </button>
+                ) : (
+                  <span style={{ fontSize: 12, color: "var(--muted)" }}>已经到底了</span>
                 )}
               </div>
             )}

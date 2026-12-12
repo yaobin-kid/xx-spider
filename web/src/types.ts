@@ -202,6 +202,29 @@ export interface TextReplaceRule {
   regex: boolean;
 }
 
+/** 详情剧照：站点常要点击按钮才由 JS 插入，或单独走接口返回。 */
+export interface GalleryConfig {
+  enabled: boolean;
+  // auto 依次尝试：详情 HTML → script 正则 → 剧照接口
+  mode: "html" | "ajax-html" | "json" | "auto";
+  selector: string;
+  attr: string;
+  regex: string;
+  request: {
+    urlTemplate: string;
+    method: "GET" | "POST";
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+  };
+  vars: MagnetVar[];
+  itemsPath: string;
+  imagePath: string;
+  scriptRegex: string;
+  // 渲染后自动点击：填按钮选择器，Playwright 点完再取 DOM（FlareSolverr 不支持）
+  clickSelector: string;
+  clickWaitMs: number;
+}
+
 export interface CustomDefinition {
   baseUrl: string;
   cleanup?: TextReplaceRule[];
@@ -220,6 +243,8 @@ export interface CustomDefinition {
     urlTemplate: string;
     fields: Record<string, FieldRule>;
     magnets: MagnetConfig;
+    // 老规则的 JSON 里可能没有这一段，读取时按默认值兜底
+    gallery?: GalleryConfig;
   };
   network: {
     useProxy: boolean;

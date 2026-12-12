@@ -15,6 +15,7 @@ import type {
   CustomSource,
   CustomTestResult,
   FieldRule,
+  GalleryConfig,
   MagnetVar,
 } from "../types";
 
@@ -81,6 +82,22 @@ const DETAIL_FIELD_LABELS: Array<{ key: string; label: string; multiple?: boolea
 
 const EMPTY_RULE: FieldRule = { selector: "", attr: "text", multiple: false, regex: "", group: 1 };
 
+/** 详情剧照默认配置：auto 会依次尝试 详情 HTML → script 正则 → 剧照接口。 */
+const DEFAULT_GALLERY: GalleryConfig = {
+  enabled: true,
+  mode: "auto",
+  selector: "",
+  attr: "href",
+  regex: "",
+  request: { urlTemplate: "", method: "GET", headers: {}, body: {} },
+  vars: [],
+  itemsPath: "",
+  imagePath: "",
+  scriptRegex: "",
+  clickSelector: "",
+  clickWaitMs: 1200,
+};
+
 function defaultDefinition(): CustomDefinition {
   return {
     baseUrl: "",
@@ -118,6 +135,7 @@ function defaultDefinition(): CustomDefinition {
         sizePath: "size",
         sizeBytesPath: "sizeBytes",
       },
+      gallery: { ...DEFAULT_GALLERY },
     },
     network: {
       useProxy: true,
@@ -540,9 +558,16 @@ function SelectorHelp({ open, onClose }: { open: boolean; onClose: () => void })
 
 export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const [name, setName] = useState(editing?.name || "");
-  const [definition, setDefinition] = useState<CustomDefinition>(
-    editing ? JSON.parse(JSON.stringify(editing.definition)) : defaultDefinition()
-  );
+  const [definition, setDefinition] = useState<CustomDefinition>(() => {
+    const base: CustomDefinition = editing
+      ? JSON.parse(JSON.stringify(editing.definition))
+      : defaultDefinition();
+    // 老规则里没有剧照配置，补一份默认值，避免界面读到 undefined
+    if (!base.detail.gallery) {
+      base.detail.gallery = { ...DEFAULT_GALLERY };
+    }
+    return base;
+  });
   const [step, setStep] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -821,6 +846,9 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
       setBusy(false);
     }
   };
+
+  // 老规则没有剧照配置时按默认值渲染，避免读 undefined
+  const gallery: GalleryConfig = definition.detail.gallery || DEFAULT_GALLERY;
 
   const stepPills = [
     "1. 网络与频率",
@@ -1479,6 +1507,174 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 </details>
               </div>
             )}
+          </div>
+
+          <div className="gallery-config">
+            <div className="gallery-config-head">
+              <strong>详情剧照</strong>
+              <span>
+                有的站点要点“查看剧照”才由 JS 插入，这里可以配剧照接口，或直接从页面 script 里兜底提取，不用真的点按钮。
+              </span>
+            </div>
+            <div className="form-grid">
+              <div className="field">
+                <label>剧照获取方式</label>
+                <select
+                  value={gallery.mode}
+                  onChange={(e) =>
+                    patch((d) => {
+                      d.detail.gallery = {
+                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                        mode: e.target.value as GalleryConfig["mode"],
+                      };
+                    })
+                  }
+                >
+                  <option value="auto">自动兜底（详情 HTML → script → 剧照接口）</option>
+                  <option value="html">仅解析详情页 HTML</option>
+                  <option value="ajax-html">请求剧照接口（返回 HTML）</option>
+                  <option value="json">请求剧照接口（返回 JSON）</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>剧照图片选择器（留空时自动兜底模式用内置默认）</label>
+                <input
+                  value={gallery.selector}
+                  placeholder="a.sample-box"
+                  onChange={(e) =>
+                    patch((d) => {
+                      d.detail.gallery = {
+                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                        selector: e.target.value,
+                      };
+                    })
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>从元素取哪个属性</label>
+                <input
+                  value={gallery.attr}
+                  placeholder="href / src / data-src"
+                  onChange={(e) =>
+                    patch((d) => {
+                      d.detail.gallery = {
+                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                        attr: e.target.value,
+                      };
+                    })
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>script 兜底正则（留空用内置默认）</label>
+                <input
+                  value={gallery.scriptRegex}
+                  placeholder="留空即可，自动找形如 /p/1.jpg 的地址"
+                  onChange={(e) =>
+                    patch((d) => {
+                      d.detail.gallery = {
+                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                        scriptRegex: e.target.value,
+                      };
+                    })
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>渲染后自动点击的选择器（留空不点击）</label>
+                <input
+                  value={gallery.clickSelector}
+                  placeholder="a.btn-gallery（需 Playwright 渲染）"
+                  onChange={(e) =>
+                    patch((d) => {
+                      d.detail.gallery = {
+                        ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                        clickSelector: e.target.value,
+                      };
+                    })
+                  }
+                />
+              </div>
+              {gallery.clickSelector.trim() !== "" && (
+                <div className="field">
+                  <label>点击后等待（毫秒）</label>
+                  <input
+                    type="number"
+                    min={200}
+                    max={10000}
+                    step={100}
+                    value={gallery.clickWaitMs}
+                    onChange={(e) =>
+                      patch((d) => {
+                        d.detail.gallery = {
+                          ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                          clickWaitMs: Number(e.target.value) || 1200,
+                        };
+                      })
+                    }
+                  />
+                </div>
+              )}
+              {gallery.mode !== "html" && (
+                <div className="field">
+                  <label>剧照接口地址模板</label>
+                  <input
+                    value={gallery.request.urlTemplate}
+                    placeholder="https://www.example.com/ajax.php?act=gallery&id={externalId}"
+                    onChange={(e) =>
+                      patch((d) => {
+                        const current = d.detail.gallery || { ...DEFAULT_GALLERY };
+                        d.detail.gallery = {
+                          ...current,
+                          request: { ...current.request, urlTemplate: e.target.value },
+                        };
+                      })
+                    }
+                  />
+                </div>
+              )}
+              {gallery.mode === "json" && (
+                <>
+                  <div className="field">
+                    <label>图片数组路径</label>
+                    <input
+                      value={gallery.itemsPath}
+                      placeholder="data.photos"
+                      onChange={(e) =>
+                        patch((d) => {
+                          d.detail.gallery = {
+                            ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                            itemsPath: e.target.value,
+                          };
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label>单张图片字段</label>
+                    <input
+                      value={gallery.imagePath}
+                      placeholder="url"
+                      onChange={(e) =>
+                        patch((d) => {
+                          d.detail.gallery = {
+                            ...(d.detail.gallery || { ...DEFAULT_GALLERY }),
+                            imagePath: e.target.value,
+                          };
+                        })
+                      }
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+            <p className="gallery-config-hint">
+              接口地址里的 {`{变量}`} 会自动复用下方「磁力参数变量」（如 gid、uc），
+              也可以用 {`{externalId}`}、{`{code}`}、{`{detailUrl}`} 这些内置占位符。
+              填了「渲染后自动点击」时，详情页会强制走 Playwright 渲染（点完再取 DOM），
+              FlareSolverr 不支持点击，所以服务端需要装好 Playwright。
+            </p>
           </div>
 
           <div className="form-grid">

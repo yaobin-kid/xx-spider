@@ -877,3 +877,178 @@ def test_lint_definition_reports_actionable_issues(test_client: TestClient) -> N
     issues = good.json()["items"]
     # 分页模板带 {page}，不该再提示分页问题
     assert all("page 参数" not in item["message"] for item in issues)
+
+
+GALLERY_DETAIL_HTML = """
+<html><body>
+  <h1>CCC-003 标题三</h1>
+  <p class="code">識別碼: CCC-003</p>
+  <a class="btn-gallery" href="javascript:;">查看剧照</a>
+  <script>var gid = 7788;</script>
+</body></html>
+"""
+
+
+def _gallery_definition(gallery: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "baseUrl": "http://mock.local",
+        "detail": {
+            "enabled": True,
+            "fields": {
+                "title": {"selector": "h1", "attr": "text"},
+                "code": {"selector": "p.code", "attr": "text"},
+            },
+            "magnets": {"mode": "html", "magnetSelector": "a[href^='magnet:']"},
+            "gallery": gallery,
+        },
+    }
+
+
+def _install_gallery_fetch(client: TestClient, detail_html: str, gallery_html: str) -> list[str]:
+    """装一个假 fetch：详情页返回 detail_html，剧照接口返回 gallery_html。"""
+    service = client.app.state.container.custom_scraper
+    calls: list[str] = []
+
+    async def fake_fetch(url: str, **kwargs: Any) -> Any:
+        calls.append(url)
+        if "/ajax/gallery" in url:
+            return gallery_html
+        if "detail" in url:
+            return detail_html
+        raise AssertionError(f"unexpected url: {url}")
+
+    service._fetch_text = fake_fetch  # type: ignore[method-assign]
+    return calls
+
+
+def test_gallery_from_ajax_endpoint_when_button_clicked(test_client: TestClient) -> None:
+    """剧照接口：详情页只有一个“查看剧照”按钮时，仍能从接口解析出剧照。"""
+    headers = _login_headers(test_client)
+    calls = _install_gallery_fetch(
+        test_client,
+        GALLERY_DETAIL_HTML,
+        """
+        <div class="photos">
+          <a class="photo" href="/photos/g1.jpg"></a>
+          <a class="photo" href="/photos/g2.jpg"></a>
+          <a class="photo" href="/photos/g3.jpg"></a>
+        </div>
+        """,
+    )
+    definition = _gallery_definition(
+        {
+            "mode": "ajax-html",
+            "selector": "a.photo",
+            "attr": "href",
+            "request": {
+                "urlTemplate": "http://mock.local/ajax/gallery?gid={gid}",
+                "method": "GET",
+            },
+            "vars": [{"name": "gid", "source": "detail-html", "regex": "gid\\s*=\\s*(\\d+)"}],
+        }
+    )
+
+    resp = test_client.post(
+        "/api/custom-sources/test-detail",
+        json={"definition": definition, "detailUrl": "http://mock.local/detail/CCC-003"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["fields"]["galleryUrls"] == [
+        "http://mock.local/photos/g1.jpg",
+        "http://mock.local/photos/g2.jpg",
+        "http://mock.local/photos/g3.jpg",
+    ]
+    assert "3 张剧照" in body["message"]
+    # 请求接口时参数已按 vars 从详情页 HTML 提取
+    assert any("/ajax/gallery?gid=7788" in url for url in calls)
+
+
+def test_gallery_script_regex_fallback(test_client: TestClient) -> None:
+    """script 兜底：图片数组写在 <script> 里也能抓到，不必真的点击。"""
+    headers = _login_headers(test_client)
+    html = """
+    <html><body>
+      <h1>DDD-004 标题四</h1>
+      <script>
+        var photos = ["/p/1.jpg", "/p/2.jpg", "/p/2.jpg"];
+      </script>
+    </body></html>
+    """
+    _install_gallery_fetch(test_client, html, "<div></div>")
+    definition = _gallery_definition({"mode": "auto"})
+
+    resp = test_client.post(
+        "/api/custom-sources/test-detail",
+        json={"definition": definition, "detailUrl": "http://mock.local/detail/DDD-004"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    # 去重后 2 张，相对路径补成绝对地址
+    assert body["fields"]["galleryUrls"] == [
+        "http://mock.local/p/1.jpg",
+        "http://mock.local/p/2.jpg",
+    ]
+    assert "2 张剧照" in body["message"]
+
+
+CLICKED_DETAIL_HTML = """
+<html><body>
+  <h1>EEE-005 标题五</h1>
+  <a class="btn-gallery" href="javascript:;">查看剧照</a>
+  <!-- 这段只有点击按钮后才会被 JS 插入，渲染后取 DOM 才能拿到 -->
+  <div id="sample-waterfall">
+    <a class="sample-box" href="/shots/1.jpg"></a>
+    <a class="sample-box" href="/shots/2.jpg"></a>
+  </div>
+</body></html>
+"""
+
+
+def test_gallery_render_click_selector(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """渲染后自动点击：填了点击选择器时，Playwright 渲染会带上它，再解析剧照。"""
+    from server.app.services.browser_renderer import RenderedPage
+
+    captured: dict[str, Any] = {}
+
+    async def fake_render(url: str, **kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return RenderedPage(html=CLICKED_DETAIL_HTML, cookies={}, user_agent="test-ua")
+
+    monkeypatch.setattr(
+        "server.app.services.custom_scraper_service.render_with_playwright", fake_render
+    )
+    monkeypatch.setattr(
+        "server.app.services.custom_scraper_service.playwright_available", lambda: True
+    )
+
+    headers = _login_headers(test_client)
+    definition = _gallery_definition(
+        {
+            "mode": "html",
+            "selector": "#sample-waterfall a.sample-box",
+            "attr": "href",
+            "clickSelector": "a.btn-gallery",
+            "clickWaitMs": 900,
+        }
+    )
+    resp = test_client.post(
+        "/api/custom-sources/test-detail",
+        json={"definition": definition, "detailUrl": "http://mock.local/detail/EEE-005"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    # 点击参数确实传给了渲染器
+    assert captured["click_selector"] == "a.btn-gallery"
+    assert captured["click_wait_ms"] == 900
+    # 点击后插入的剧照被解析出来
+    assert body["fields"]["galleryUrls"] == [
+        "http://mock.local/shots/1.jpg",
+        "http://mock.local/shots/2.jpg",
+    ]
