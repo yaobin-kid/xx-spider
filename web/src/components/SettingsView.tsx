@@ -95,6 +95,22 @@ function formatLogTime(iso: string): string {
   return date.toLocaleString();
 }
 
+/** 采集规则列表的「上次采集」时间：今天只显示「今天 HH:mm:ss」，其余显示完整日期。 */
+function formatLastScrapeTime(iso: string): string {
+  if (!iso) return "-";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) return `今天 ${time}`;
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${time}`;
+}
+
 /** 采集耗时：用开始/结束时间算出来，不用额外存字段。 */
 function formatLogDuration(startedAt: string, finishedAt: string): string {
   if (!startedAt || !finishedAt) return "-";
@@ -1034,11 +1050,23 @@ export function SettingsView({ onToast }: Props) {
                       {source.id} · 列表规则 {Object.keys(source.definition?.list?.fields || {}).length} 项 ·
                       磁力方式 {source.definition?.detail?.magnets?.mode || "html"}
                     </div>
-                    {/* 上次采集统计：不用点开日志也能看到结果 */}
-                    <div className="source-last-scrape">
+                    {/* 上次采集统计：不用点开日志也能看到结果；状态颜色区分异常 */}
+                    <div
+                      className={`source-last-scrape ${
+                        !source.lastScrape
+                          ? ""
+                          : source.lastScrape.status === "ok"
+                            ? "is-ok"
+                            : source.lastScrape.status === "running"
+                              ? "is-running"
+                              : "is-error"
+                      }`}
+                    >
                       {source.lastScrape ? (
                         <>
-                          <span>上次采集 {formatLogTime(source.lastScrape.startedAt)}</span>
+                          <span className="source-last-scrape-time">
+                            上次采集 {formatLastScrapeTime(source.lastScrape.startedAt)}
+                          </span>
                           <span
                             className={`scrape-log-status ${
                               source.lastScrape.status === "ok"
@@ -1078,7 +1106,7 @@ export function SettingsView({ onToast }: Props) {
                           )}
                         </>
                       ) : (
-                        <span>还没有采集记录</span>
+                        <span className="source-last-scrape-empty">还没有采集记录</span>
                       )}
                     </div>
                   </div>
@@ -1194,7 +1222,7 @@ export function SettingsView({ onToast }: Props) {
               <input
                 className="search-input"
                 value={tombstoneKeyword}
-                placeholder="搜索墓碑标题 / 外部 ID"
+                placeholder="搜索墓碑番号 / 标题 / 外部 ID"
                 onChange={(e) => setTombstoneKeyword(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && loadTombstones()}
               />
@@ -1211,6 +1239,7 @@ export function SettingsView({ onToast }: Props) {
                 <table>
                   <thead>
                     <tr>
+                      <th>番号</th>
                       <th>影片</th>
                       <th>来源</th>
                       <th>外部 ID</th>
@@ -1221,6 +1250,9 @@ export function SettingsView({ onToast }: Props) {
                   <tbody>
                     {tombstones.map((item) => (
                       <tr key={`${item.sourceId}:${item.externalId}`}>
+                        <td>
+                          {item.code ? <span className="code-pill">{item.code}</span> : "-"}
+                        </td>
                         <td>{item.title || "-"}</td>
                         <td>{item.sourceName || item.sourceId}</td>
                         <td>

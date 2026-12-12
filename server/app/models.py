@@ -550,6 +550,8 @@ class TombstoneOut(BaseModel):
     sourceName: str = ""
     externalId: str
     title: str = ""
+    # 番号：跨采集源识别同一部影片，比外部 ID 更准确
+    code: str = ""
     deletedAt: str = ""
 
 

@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS deleted_movies (
     source_id TEXT NOT NULL,
     external_id TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
+    -- 番号：跨采集源识别同一部影片，比外部 ID 更准确
+    code TEXT NOT NULL DEFAULT '',
     deleted_at TEXT NOT NULL,
     PRIMARY KEY (source_id, external_id)
 );
@@ -162,6 +164,8 @@ CREATE TABLE IF NOT EXISTS scrape_failures (
     source_id TEXT NOT NULL,
     external_id TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
+    -- 番号：放弃重试写墓碑时一并带上，便于跨源识别
+    code TEXT NOT NULL DEFAULT '',
     detail_url TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
     attempts INTEGER NOT NULL DEFAULT 1,
@@ -229,3 +233,15 @@ class Database:
             for col_name, col_def in MOVIE_MIGRATIONS:
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE movies ADD COLUMN {col_name} {col_def}")
+            # 老库补列：墓碑与失败队列都要存番号
+            for table, columns in (
+                ("deleted_movies", (("code", "TEXT NOT NULL DEFAULT ''"),)),
+                ("scrape_failures", (("code", "TEXT NOT NULL DEFAULT ''"),)),
+            ):
+                table_cols = {
+                    row["name"]
+                    for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                for col_name, col_def in columns:
+                    if col_name not in table_cols:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")

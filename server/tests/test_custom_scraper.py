@@ -1407,3 +1407,48 @@ def test_custom_source_list_includes_last_scrape_stats(test_client: TestClient) 
     assert stat["noMagnetSkipped"] == 1
     assert stat["detailFailedCount"] == 1
     assert stat["message"] == "采集完成"
+
+
+def test_tombstone_stores_and_matches_code(test_client: TestClient) -> None:
+    """墓碑要存番号；判断是否删除过时，外部 ID 或番号任一命中就跳过（番号跨源匹配）。"""
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "番号墓碑源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    payload = {
+        "sourceId": source_id,
+        "action": "list",
+        "page": 1,
+        "pages": 1,
+        "skipExisting": True,
+        "fetchDetails": True,
+    }
+    assert test_client.post("/api/scrape/run", json=payload, headers=headers).status_code == 200
+    movie = test_client.get(f"/api/movies?sourceId={source_id}", headers=headers).json()["items"][0]
+    assert movie["code"] == "AAA-001"
+
+    assert test_client.delete(f"/api/movies/{movie['id']}", headers=headers).status_code == 200
+    tombstone = test_client.get("/api/movies/tombstones", headers=headers).json()["items"][0]
+    assert tombstone["code"] == "AAA-001"
+    # 按番号也能搜到墓碑
+    found = test_client.get(
+        "/api/movies/tombstones", params={"keyword": "AAA-001"}, headers=headers
+    ).json()
+    assert found["total"] == 1
+
+    movies = test_client.app.state.container.movies
+    # 同源、不同外部 ID，但番号一致（大小写/分隔符不同）→ 视为已删除
+    assert movies._is_tombstoned(source_id, "another-external-id", "aaa001") is True
+    assert movies._is_tombstoned(source_id, "another-external-id", "aaa 001") is True
+    # 其它采集源同番号也跳过（番号最准确）
+    assert movies._is_tombstoned("custom_other", "whatever", "AAA-001") is True
+    # 番号不同、外部 ID 也不同 → 不在墓碑里
+    assert movies._is_tombstoned(source_id, "another-external-id", "BBB-999") is False
+    assert movies._is_tombstoned(source_id, "another-external-id") is False

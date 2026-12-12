@@ -438,6 +438,7 @@ export interface Tombstone {
   sourceName: string;
   externalId: string;
   title: string;
+  code: string;
   deletedAt: string;
 }
 

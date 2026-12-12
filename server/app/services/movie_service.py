@@ -592,9 +592,26 @@ class MovieService:
         detail = self.get_movie_detail(movie_id, mark_viewed=False)
         return detail
 
-    def _is_tombstoned(self, source_id: str, external_id: str) -> bool:
-        """是否命中墓碑（该条曾被手动删除），命中后采集不再入库。"""
+    @staticmethod
+    def normalize_code(code: str) -> str:
+        """番号归一化：只保留字母数字并转大写，容忍 ABC-123 / abc 123 / ABC123。"""
+        return "".join(ch for ch in (code or "").upper() if ch.isalnum())
+
+    def _is_tombstoned(self, source_id: str, external_id: str, code: str = "") -> bool:
+        """是否命中墓碑：同源外部 ID 命中，或任意源同番号命中（番号最准确）。"""
+        norm_code = self.normalize_code(code)
         with self.db.session() as conn:
+            if norm_code:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM deleted_movies
+                    WHERE REPLACE(REPLACE(REPLACE(UPPER(code), '-', ''), ' ', ''), '_', '') = ?
+                    LIMIT 1
+                    """,
+                    (norm_code,),
+                ).fetchone()
+                if row:
+                    return True
             row = conn.execute(
                 "SELECT 1 FROM deleted_movies WHERE source_id = ? AND external_id = ?",
                 (source_id, external_id),
@@ -1577,24 +1594,27 @@ class MovieService:
             return
         now = utc_now_iso()
         title = str(item.get("title") or item.get("code") or ext_id)
+        code = str(item.get("code") or "").strip()
         detail_url = str(item.get("detailUrl") or "")
         try:
             with self.db.session() as conn:
                 conn.execute(
                     """
                     INSERT INTO scrape_failures (
-                        source_id, external_id, title, detail_url, error,
+                        source_id, external_id, title, code, detail_url, error,
                         attempts, first_failed_at, last_attempt_at, resolved
-                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 0)
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 0)
                     ON CONFLICT(source_id, external_id) DO UPDATE SET
                         title = excluded.title,
+                        code = CASE WHEN excluded.code != '' THEN excluded.code
+                                    ELSE scrape_failures.code END,
                         detail_url = excluded.detail_url,
                         error = excluded.error,
                         attempts = scrape_failures.attempts + 1,
                         last_attempt_at = excluded.last_attempt_at,
                         resolved = 0
                     """,
-                    (source_id, ext_id, title, detail_url, error, now, now),
+                    (source_id, ext_id, title, code, detail_url, error, now, now),
                 )
         except Exception as exc:  # 记录失败不能影响采集主流程
             logger.warning("写入失败条目失败 %s/%s: %s", source_id, ext_id, exc)
@@ -1649,6 +1669,7 @@ class MovieService:
                 "sourceId": r["source_id"],
                 "externalId": r["external_id"],
                 "title": r["title"],
+                "code": r["code"] or "",
                 "detailUrl": r["detail_url"],
                 "error": r["error"],
                 "attempts": int(r["attempts"]),
@@ -1665,7 +1686,7 @@ class MovieService:
             return False
         with self.db.session() as conn:
             row = conn.execute(
-                "SELECT title FROM scrape_failures WHERE source_id = ? AND external_id = ?",
+                "SELECT title, code FROM scrape_failures WHERE source_id = ? AND external_id = ?",
                 (source_id, external_id),
             ).fetchone()
             if not row:
@@ -1676,10 +1697,15 @@ class MovieService:
             )
             conn.execute(
                 """
-                INSERT OR REPLACE INTO deleted_movies (source_id, external_id, title, deleted_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO deleted_movies (source_id, external_id, title, code, deleted_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(source_id, external_id) DO UPDATE SET
+                    title = excluded.title,
+                    code = CASE WHEN excluded.code != '' THEN excluded.code
+                                ELSE deleted_movies.code END,
+                    deleted_at = excluded.deleted_at
                 """,
-                (source_id, external_id, row["title"] or "", utc_now_iso()),
+                (source_id, external_id, row["title"] or "", row["code"] or "", utc_now_iso()),
             )
         return True
 
@@ -1690,7 +1716,7 @@ class MovieService:
         with self.db.session() as conn:
             rows = conn.execute(
                 """
-                SELECT external_id, title FROM scrape_failures
+                SELECT external_id, title, code FROM scrape_failures
                 WHERE source_id = ? AND resolved = 0
                 """,
                 (source_id,),
@@ -1705,10 +1731,18 @@ class MovieService:
                 now = utc_now_iso()
                 conn.executemany(
                     """
-                    INSERT OR REPLACE INTO deleted_movies (source_id, external_id, title, deleted_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO deleted_movies (source_id, external_id, title, code, deleted_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(source_id, external_id) DO UPDATE SET
+                        title = excluded.title,
+                        code = CASE WHEN excluded.code != '' THEN excluded.code
+                                    ELSE deleted_movies.code END,
+                        deleted_at = excluded.deleted_at
                     """,
-                    [(source_id, r["external_id"], r["title"] or "", now) for r in rows],
+                    [
+                        (source_id, r["external_id"], r["title"] or "", r["code"] or "", now)
+                        for r in rows
+                    ],
                 )
         return len(rows)
 
@@ -1784,7 +1818,9 @@ class MovieService:
                     message=f"{tag} 重试 {label}",
                 )
                 add_log(f"{tag} {label}：开始重试")
-                if ext_id and self._is_tombstoned(source_id, ext_id):
+                if ext_id and self._is_tombstoned(
+                    source_id, ext_id, str(row.get("code") or "")
+                ):
                     self._resolve_scrape_failure(source_id, ext_id)
                     resolved += 1
                     add_log(f"{tag} {label}：已删除过（墓碑），移出失败队列")
@@ -1792,6 +1828,7 @@ class MovieService:
                 item: dict[str, Any] = {
                     "externalId": ext_id,
                     "title": label,
+                    "code": str(row.get("code") or ""),
                     "detailUrl": str(row.get("detailUrl") or ""),
                 }
                 try:
@@ -1998,7 +2035,7 @@ class MovieService:
                     ext_id = str(item.get("externalId") or "").strip()
                     # 墓碑优先：被手动删除过的条目直接跳过，不再补抓详情
                     if effective_skip and action == "list" and ext_id and self._is_tombstoned(
-                        source_id, ext_id
+                        source_id, ext_id, str(item.get("code") or "")
                     ):
                         tombstone_skipped += 1
                         add_log(f"{tag} {label}：已删除过（墓碑），跳过")
@@ -2260,8 +2297,8 @@ class MovieService:
             params.append(source_id.strip())
         if keyword and keyword.strip():
             kw = f"%{keyword.strip()}%"
-            where_clauses.append("(title LIKE ? OR external_id LIKE ?)")
-            params.extend([kw, kw])
+            where_clauses.append("(title LIKE ? OR external_id LIKE ? OR code LIKE ?)")
+            params.extend([kw, kw, kw])
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         offset = (page - 1) * size
         with self.db.session() as conn:
@@ -2271,7 +2308,7 @@ class MovieService:
             total = int(total_row["cnt"]) if total_row else 0
             rows = conn.execute(
                 f"""
-                SELECT source_id, external_id, title, deleted_at
+                SELECT source_id, external_id, title, code, deleted_at
                 FROM deleted_movies
                 {where_sql}
                 ORDER BY deleted_at DESC
@@ -2287,6 +2324,7 @@ class MovieService:
                     "sourceName": names.get(str(r["source_id"]), str(r["source_id"])),
                     "externalId": r["external_id"],
                     "title": r["title"] or "",
+                    "code": r["code"] or "",
                     "deletedAt": r["deleted_at"],
                 }
                 for r in rows
@@ -2320,7 +2358,7 @@ class MovieService:
         """Delete one movie and its local cover/detail/gallery files (physical delete)."""
         with self.db.session() as conn:
             row = conn.execute(
-                "SELECT source_id, external_id, title, cover_local_path, detail_local_path "
+                "SELECT source_id, external_id, title, code, cover_local_path, detail_local_path "
                 "FROM movies WHERE id = ?",
                 (movie_id,),
             ).fetchone()
@@ -2330,15 +2368,24 @@ class MovieService:
                 "SELECT local_path FROM movie_images WHERE movie_id = ?", (movie_id,)
             ).fetchall()
             conn.execute("DELETE FROM movies WHERE id = ?", (movie_id,))
-            # 留墓碑：记录已删除的 source+externalId，后续采集直接跳过
+            # 留墓碑：记录 source+externalId 与番号，后续采集按任一命中即跳过
             conn.execute(
                 """
-                INSERT INTO deleted_movies (source_id, external_id, title, deleted_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO deleted_movies (source_id, external_id, title, code, deleted_at)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, external_id) DO UPDATE SET
-                    title = excluded.title, deleted_at = excluded.deleted_at
+                    title = excluded.title,
+                    code = CASE WHEN excluded.code != '' THEN excluded.code
+                                ELSE deleted_movies.code END,
+                    deleted_at = excluded.deleted_at
                 """,
-                (row["source_id"], row["external_id"], row["title"] or "", utc_now_iso()),
+                (
+                    row["source_id"],
+                    row["external_id"],
+                    row["title"] or "",
+                    row["code"] or "",
+                    utc_now_iso(),
+                ),
             )
         for rel_path in [
             row["cover_local_path"],
@@ -2358,7 +2405,7 @@ class MovieService:
         """
         with self.db.session() as conn:
             rows = conn.execute(
-                "SELECT id, external_id, title, cover_local_path, detail_local_path "
+                "SELECT id, external_id, title, code, cover_local_path, detail_local_path "
                 "FROM movies WHERE source_id = ?",
                 (source_id,),
             ).fetchall()
@@ -2374,12 +2421,18 @@ class MovieService:
                 now = utc_now_iso()
                 conn.executemany(
                     """
-                    INSERT INTO deleted_movies (source_id, external_id, title, deleted_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO deleted_movies (source_id, external_id, title, code, deleted_at)
+                    VALUES (?, ?, ?, ?, ?)
                     ON CONFLICT(source_id, external_id) DO UPDATE SET
-                        title = excluded.title, deleted_at = excluded.deleted_at
+                        title = excluded.title,
+                        code = CASE WHEN excluded.code != '' THEN excluded.code
+                                    ELSE deleted_movies.code END,
+                        deleted_at = excluded.deleted_at
                     """,
-                    [(source_id, r["external_id"], r["title"] or "", now) for r in rows],
+                    [
+                        (source_id, r["external_id"], r["title"] or "", r["code"] or "", now)
+                        for r in rows
+                    ],
                 )
             else:
                 conn.execute("DELETE FROM deleted_movies WHERE source_id = ?", (source_id,))

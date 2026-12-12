@@ -139,6 +139,35 @@ struct CustomSourcesView: View {
         .task { await reload(forceRefresh: false) }
     }
 
+    private static let lastScrapeTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    private static let lastScrapeDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy/MM/dd"
+        return formatter
+    }()
+
+    /// 上次采集时间：今天是「今天 HH:mm:ss」，其它日期显示完整日期。
+    private func lastScrapeTimeText(_ iso: String) -> String {
+        guard !iso.isEmpty else { return "-" }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        guard let date = fractional.date(from: iso) ?? plain.date(from: iso) else {
+            return iso
+        }
+        let time = Self.lastScrapeTimeFormatter.string(from: date)
+        if Calendar.current.isDateInToday(date) {
+            return "今天 \(time)"
+        }
+        return "\(Self.lastScrapeDateFormatter.string(from: date)) \(time)"
+    }
+
     @ViewBuilder
     private func row(_ source: CustomSourceItem) -> some View {
         HStack(alignment: .top, spacing: 10) {
@@ -181,14 +210,14 @@ struct CustomSourcesView: View {
                 }
 
                 if let stat = source.lastScrape {
+                    let tone: Color = stat.status == "ok"
+                        ? .green
+                        : (stat.status == "running" ? .blue : .red)
                     HStack(spacing: 8) {
-                        Text("上次 \(ScrapeLogsView.formatLogTime(stat.startedAt))")
+                        Text("上次 \(lastScrapeTimeText(stat.startedAt))")
+                            .foregroundStyle(tone)
                         Text(stat.status == "ok" ? "成功" : (stat.status == "running" ? "采集中" : "失败"))
-                            .foregroundStyle(
-                                stat.status == "ok"
-                                    ? Color.green
-                                    : (stat.status == "running" ? Color.blue : Color.red)
-                            )
+                            .foregroundStyle(tone)
                         Text("解析 \(stat.listItemCount)")
                         Text("入库 \(stat.savedCount)")
                         Text("跳过 \(stat.skippedCount)")
@@ -202,6 +231,10 @@ struct CustomSourcesView: View {
                     }
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(tone.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
 
                 if collectingId == source.id, let progress {
