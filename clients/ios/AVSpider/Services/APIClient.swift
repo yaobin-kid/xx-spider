@@ -306,6 +306,14 @@ final class APIClient: ObservableObject {
         return try await requestJSON(path: "/api/scrape/run", method: "POST", body: bodyData)
     }
 
+    /// 采集日志：某个自定义采集源最近几次采集的统计（解析 / 入库 / 跳过 / 墓碑跳过）
+    func fetchScrapeLogs(sourceId: String, limit: Int = 10) async throws -> [CustomScrapeLog] {
+        let resp: CustomScrapeLogsResponse = try await requestJSON(
+            path: "/api/custom-sources/\(sourceId)/logs?limit=\(limit)"
+        )
+        return resp.items
+    }
+
     func fetchDownloadHistory() async throws -> [DownloadTask] {
         let res: DownloadHistoryResponse = try await requestJSON(path: "/api/downloads/history?page=1&size=50")
         return res.items

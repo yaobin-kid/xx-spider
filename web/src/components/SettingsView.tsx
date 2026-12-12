@@ -647,65 +647,6 @@ export function SettingsView({ onToast }: Props) {
               </div>
             )}
 
-            {logSource && (
-              <div className="collect-result">
-                <div className="panel-head">
-                  <strong>采集日志：{logSource.name}（最近 10 次）</strong>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      disabled={logsLoading}
-                      onClick={() => loadScrapeLogs(logSource)}
-                    >
-                      {logsLoading ? "刷新中..." : "刷新"}
-                    </button>
-                    <button className="btn btn-secondary btn-sm" onClick={() => setLogSource(null)}>
-                      关闭
-                    </button>
-                  </div>
-                </div>
-                {logsLoading && scrapeLogs.length === 0 ? (
-                  <p className="collect-summary">加载中...</p>
-                ) : scrapeLogs.length === 0 ? (
-                  <p className="collect-summary" style={{ color: "var(--muted)" }}>
-                    还没有采集记录，点“采集此源”后每次执行都会在这里留痕。
-                  </p>
-                ) : (
-                  <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
-                    {scrapeLogs.map((log) => (
-                      <details
-                        key={log.id}
-                        style={{
-                          border: "1px solid var(--border)",
-                          borderRadius: 8,
-                          padding: "8px 10px",
-                        }}
-                      >
-                        <summary style={{ cursor: "pointer", fontSize: 13 }}>
-                          <span style={{ color: log.status === "ok" ? "var(--primary)" : "#f87171" }}>
-                            {log.status === "ok" ? "成功" : "失败"}
-                          </span>
-                          {" · "}
-                          {formatLogTime(log.startedAt)}
-                          {" · "}
-                          解析 {log.listItemCount} 条，入库 {log.savedCount} 条，已存在跳过{" "}
-                          {log.skippedCount} 条，墓碑跳过 {log.tombstoneSkipped} 条
-                          {log.noMagnetSkipped > 0 ? `，无磁力 ${log.noMagnetSkipped} 条` : ""}
-                          {log.detailFailedCount > 0 ? `，详情失败 ${log.detailFailedCount} 条` : ""}
-                        </summary>
-                        <p className="collect-summary" style={{ marginTop: 6 }}>
-                          {log.message || "无摘要"}
-                        </p>
-                        {log.logs.length > 0 && (
-                          <pre className="collect-log">{log.logs.join("\n")}</pre>
-                        )}
-                      </details>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
             <hr style={{ border: "none", borderTop: "1px solid var(--border)", margin: "18px 0" }} />
             <CustomSourceWizard
               key={editingSource ? editingSource.id : `new-${wizardKey}`}
@@ -1021,6 +962,64 @@ export function SettingsView({ onToast }: Props) {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {logSource && (
+        <div className="scrape-drawer-layer">
+          <div className="scrape-drawer-mask" onClick={() => setLogSource(null)} />
+          <aside className="scrape-drawer">
+            <div className="scrape-drawer-head">
+              <div>
+                <strong>采集日志</strong>
+                <span className="scrape-drawer-sub">
+                  {logSource.name} · 最近 10 次
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={logsLoading}
+                  onClick={() => loadScrapeLogs(logSource)}
+                >
+                  {logsLoading ? "刷新中..." : "刷新"}
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={() => setLogSource(null)}>
+                  关闭
+                </button>
+              </div>
+            </div>
+
+            <div className="scrape-drawer-body">
+              {logsLoading && scrapeLogs.length === 0 ? (
+                <p style={{ color: "var(--muted)", fontSize: 13 }}>加载中...</p>
+              ) : scrapeLogs.length === 0 ? (
+                <p style={{ color: "var(--muted)", fontSize: 13 }}>
+                  还没有采集记录，点“采集此源”后每次执行都会在这里留痕。
+                </p>
+              ) : (
+                scrapeLogs.map((log) => (
+                  <details key={log.id} className="scrape-log-card" open={log === scrapeLogs[0]}>
+                    <summary>
+                      <span className={`scrape-log-status ${log.status === "ok" ? "ok" : "error"}`}>
+                        {log.status === "ok" ? "成功" : "失败"}
+                      </span>
+                      <span className="scrape-log-time">{formatLogTime(log.startedAt)}</span>
+                    </summary>
+                    <div className="scrape-log-stats">
+                      <span>解析 {log.listItemCount}</span>
+                      <span>入库 {log.savedCount}</span>
+                      <span>已存在 {log.skippedCount}</span>
+                      <span>墓碑跳过 {log.tombstoneSkipped}</span>
+                      {log.noMagnetSkipped > 0 && <span>无磁力 {log.noMagnetSkipped}</span>}
+                      {log.detailFailedCount > 0 && <span>详情失败 {log.detailFailedCount}</span>}
+                    </div>
+                    {log.message && <p className="collect-summary">{log.message}</p>}
+                    {log.logs.length > 0 && <pre className="collect-log">{log.logs.join("\n")}</pre>}
+                  </details>
+                ))
+              )}
+            </div>
+          </aside>
         </div>
       )}
     </div>

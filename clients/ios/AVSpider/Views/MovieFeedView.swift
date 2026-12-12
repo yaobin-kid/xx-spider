@@ -378,6 +378,7 @@ struct MovieFeedView: View {
     @State private var detailPath: [Int] = []
     @State private var didInitialLoad = false
     @State private var showSimilarBoard = false
+    @State private var showScrapeLogs = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -468,6 +469,12 @@ struct MovieFeedView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
+                        showScrapeLogs = true
+                    } label: {
+                        Image(systemName: "doc.text.magnifyingglass")
+                    }
+
+                    Button {
                         Task { await triggerScrape() }
                     } label: {
                         if scraping {
@@ -507,6 +514,10 @@ struct MovieFeedView: View {
             }
             .sheet(isPresented: $showSimilarBoard) {
                 SimilarMoviesView()
+                    .environmentObject(api)
+            }
+            .sheet(isPresented: $showScrapeLogs) {
+                ScrapeLogsView(initialSourceId: selectedSource)
                     .environmentObject(api)
             }
             .task {
@@ -760,9 +771,13 @@ struct MovieFeedView: View {
             let res = try await api.runScrape(sourceId: targetSource)
             let failed = res.detailFailedCount ?? 0
             let noMagnet = res.noMagnetSkipped ?? 0
+            let tombstone = res.tombstoneSkipped ?? 0
             let extra = failed > 0 ? "，\(failed) 部详情抓取失败" : ""
             let magnetNote = noMagnet > 0 ? "，\(noMagnet) 部无磁力未入库" : ""
-            showToast("采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部\(magnetNote)\(extra)")
+            let tombNote = tombstone > 0 ? "，墓碑跳过 \(tombstone) 部" : ""
+            showToast(
+                "采集完成：新增 \(res.savedCount) 部，跳过 \(res.skippedCount ?? 0) 部\(tombNote)\(magnetNote)\(extra)"
+            )
             await reload(forceRefresh: true)
         } catch {
             showToast(error.localizedDescription)

@@ -145,8 +145,31 @@ struct DownloadHistoryResponse: Codable {
 struct ScrapeRunResponse: Codable {
     let savedCount: Int
     let skippedCount: Int?
+    let tombstoneSkipped: Int?
     let noMagnetSkipped: Int?
     let detailFailedCount: Int?
+}
+
+/// 自定义采集源的一次采集日志（后端每个源只保留最近 10 条）
+struct CustomScrapeLog: Codable, Identifiable {
+    let id: Int
+    let sourceId: String
+    let sourceName: String
+    let startedAt: String
+    let finishedAt: String
+    let status: String
+    let listItemCount: Int
+    let savedCount: Int
+    let skippedCount: Int
+    let tombstoneSkipped: Int
+    let noMagnetSkipped: Int
+    let detailFailedCount: Int
+    let message: String
+    let logs: [String]
+}
+
+struct CustomScrapeLogsResponse: Codable {
+    let items: [CustomScrapeLog]
 }
 
 struct DownloadPurgeResponse: Codable {
