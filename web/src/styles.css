@@ -309,6 +309,11 @@ textarea:focus {
   border-radius: 6px;
 }
 
+.tag-chip-warn {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.14);
+}
+
 .card-actions {
   margin-top: auto;
   display: flex;
@@ -621,6 +626,130 @@ textarea:focus {
   border: 1px solid rgba(59, 130, 246, 0.25);
   border-radius: 6px;
   padding: 2px 7px;
+}
+
+.scrape-log-duration {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 日志筛选：全部 / 成功 / 失败 */
+.scrape-log-filter {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scrape-log-filter-btn {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.scrape-log-filter-btn.active {
+  color: #fff;
+  border-color: rgba(59, 130, 246, 0.6);
+  background: rgba(59, 130, 246, 0.24);
+}
+
+/* 失败条目队列 */
+.scrape-failure-box {
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.08);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.scrape-failure-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+
+.scrape-failure-head strong {
+  font-size: 13px;
+  color: #fca5a5;
+}
+
+.scrape-failure-head span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.scrape-failure-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.scrape-failure-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.scrape-failure-title {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.scrape-failure-error {
+  color: #fca5a5;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+/* 采集实时进度 */
+.scrape-progress {
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.08);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.scrape-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.scrape-progress-head span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.scrape-progress-bar {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.24);
+  overflow: hidden;
+}
+
+.scrape-progress-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6, #22d3ee);
+  transition: width 0.4s ease;
+}
+
+.scrape-progress-foot {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .collect-summary {
@@ -1506,6 +1635,67 @@ th {
 .cs-wizard-footer .btn-primary {
   padding: 8px 18px;
   font-weight: 600;
+}
+
+/* 规则自检结果：保存/测试前把“大概率跑不出数据”的地方点出来 */
+.cs-lint {
+  margin: 0 22px 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.08);
+  border-radius: 10px;
+}
+
+.cs-lint-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: #fbbf24;
+}
+
+.cs-lint-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.cs-lint-item {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cs-lint-level {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+.cs-lint-item.error .cs-lint-level {
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
+.cs-lint-item code {
+  font-size: 11px;
+  color: #93c5fd;
+}
+
+.cs-lint-item p {
+  margin: 2px 0 0;
+  color: var(--text);
 }
 
 /* 规则行：卡片化，避免六个输入框挤成一条 */

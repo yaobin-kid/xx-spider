@@ -7,7 +7,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..deps import AppContainer, get_container, get_current_user
-from ..models import NetworkTestRequest, PluginUpdatePayload, ScrapeRunRequest, UserInfo
+from ..models import (
+    NetworkTestRequest,
+    PluginUpdatePayload,
+    ScrapeProgressOut,
+    ScrapeRunRequest,
+    UserInfo,
+)
 from ..services.plugin_manager import PluginError
 
 router = APIRouter(prefix="/api", tags=["settings-plugins"])
@@ -82,6 +88,19 @@ def update_plugin(
         )
     except PluginError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/scrape/progress", response_model=ScrapeProgressOut)
+def get_scrape_progress(
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> ScrapeProgressOut:
+    """采集实时进度：前端在采集执行期间轮询本接口展示进度条。
+
+    采集接口本身是同步阻塞的，只有通过轮询这个进程内快照才能知道
+    “跑到了第几页 / 第几条”，否则只能干等结果。
+    """
+    return ScrapeProgressOut(**container.movies.get_scrape_progress())
 
 
 @router.post("/scrape/run")

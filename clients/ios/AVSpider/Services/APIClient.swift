@@ -94,6 +94,12 @@ final class CoverImageCache {
     func remove(movieId: Int) {
         cache.removeObject(forKey: NSNumber(value: movieId))
     }
+
+    /// 设置页“清除缓存”用：清掉封面与剧照的内存缓存
+    func clearAll() {
+        cache.removeAllObjects()
+        galleryCache.removeAllObjects()
+    }
 }
 
 @MainActor
@@ -106,6 +112,12 @@ final class APIClient: ObservableObject {
     init() {
         self.isAuthenticated = !store.serverUrl.isEmpty && !store.token.isEmpty
     }
+
+    /// 设置页展示用：当前登录账号
+    nonisolated var currentUsername: String { store.username }
+
+    /// 设置页展示用：当前服务器地址
+    nonisolated var currentServerUrl: String { store.serverUrl }
 
     func login(serverUrl: String, username: String, password: String) async throws {
         let base = serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -307,11 +319,69 @@ final class APIClient: ObservableObject {
     }
 
     /// 采集日志：某个自定义采集源最近几次采集的统计（解析 / 入库 / 跳过 / 墓碑跳过）
-    func fetchScrapeLogs(sourceId: String, limit: Int = 10) async throws -> [CustomScrapeLog] {
+    func fetchScrapeLogs(sourceId: String, limit: Int = 50) async throws -> [CustomScrapeLog] {
         let resp: CustomScrapeLogsResponse = try await requestJSON(
             path: "/api/custom-sources/\(sourceId)/logs?limit=\(limit)"
         )
         return resp.items
+    }
+
+    /// 采集实时进度：采集执行期间轮询，展示“第几页 / 第几条”。
+    func fetchScrapeProgress() async throws -> ScrapeProgress {
+        try await requestJSON(path: "/api/scrape/progress")
+    }
+
+    /// 失败条目队列：详情补抓或入库失败的条目。
+    func fetchScrapeFailures(sourceId: String) async throws -> ScrapeFailuresResponse {
+        try await requestJSON(path: "/api/custom-sources/\(sourceId)/failures")
+    }
+
+    /// 只重试失败队列里的条目，不用整源重跑。
+    func retryScrapeFailures(sourceId: String) async throws -> ScrapeRetryResult {
+        try await requestJSON(
+            path: "/api/custom-sources/\(sourceId)/failures/retry",
+            method: "POST"
+        )
+    }
+
+    /// 采集源列表（设置页的采集源管理用）
+    func fetchCustomSources(forceRefresh: Bool = false) async throws -> [CustomSourceItem] {
+        let resp: CustomSourcesResponse = try await requestJSON(
+            path: "/api/custom-sources",
+            cacheKey: "/api/custom-sources",
+            ttl: 60,
+            forceRefresh: forceRefresh
+        )
+        return resp.items
+    }
+
+    /// 启用 / 禁用某个自定义采集源
+    func updateCustomSourceEnabled(sourceId: String, enabled: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["enabled": enabled])
+        var req = try makeRequest(path: "/api/custom-sources/\(sourceId)", method: "PUT", body: body)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp, data: data)
+        ResponseCache.shared.remove(key: "/api/custom-sources")
+        ResponseCache.shared.remove(key: "/api/sources")
+    }
+
+    /// 设置页专用：修改服务器地址（已登录状态下直接切换，不重新登录）
+    nonisolated func updateServerUrl(_ url: String) throws {
+        let base = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard base.hasPrefix("http://") || base.hasPrefix("https://"),
+              URL(string: base) != nil else {
+            throw APIError.invalidUrl
+        }
+        store.serverUrl = base
+        ResponseCache.shared.clearAll()
+    }
+
+    /// 清空本地缓存：响应缓存 + 封面/剧照内存缓存
+    nonisolated func clearCaches() {
+        ResponseCache.shared.clearAll()
+        CoverImageCache.shared.clearAll()
     }
 
     func fetchDownloadHistory() async throws -> [DownloadTask] {

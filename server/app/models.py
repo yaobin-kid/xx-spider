@@ -387,7 +387,7 @@ class CustomSourceUpdatePayload(BaseModel):
 
 
 class CustomScrapeLogOut(BaseModel):
-    """单次自定义采集的执行日志（每个采集源只保留最近 10 条）。"""
+    """单次自定义采集的执行日志（每个采集源只保留最近 50 条）。"""
 
     id: int
     sourceId: str
@@ -407,6 +407,71 @@ class CustomScrapeLogOut(BaseModel):
 
 class CustomScrapeLogsResponse(BaseModel):
     items: list[CustomScrapeLogOut] = Field(default_factory=list)
+
+
+class ScrapeProgressOut(BaseModel):
+    """采集实时进度快照：采集接口是阻塞调用，前端靠轮询它展示进度。"""
+
+    running: bool = False
+    sourceId: str = ""
+    # running / ok / error / idle
+    status: str = "idle"
+    page: int = 0
+    totalPages: int = 0
+    processed: int = 0
+    totalItems: int = 0
+    savedCount: int = 0
+    skippedCount: int = 0
+    failedCount: int = 0
+    currentTitle: str = ""
+    message: str = ""
+    startedAt: str = ""
+    finishedAt: str = ""
+
+
+class ScrapeFailureOut(BaseModel):
+    """采集失败条目：详情补抓或入库失败时记录，可单独重试。"""
+
+    sourceId: str
+    externalId: str
+    title: str = ""
+    detailUrl: str = ""
+    error: str = ""
+    attempts: int = 0
+    firstFailedAt: str = ""
+    lastAttemptAt: str = ""
+    resolved: bool = False
+
+
+class ScrapeFailuresResponse(BaseModel):
+    items: list[ScrapeFailureOut] = Field(default_factory=list)
+    unresolvedCount: int = 0
+
+
+class ScrapeRetryResponse(BaseModel):
+    sourceId: str = ""
+    attempted: int = 0
+    savedCount: int = 0
+    failedCount: int = 0
+    resolvedCount: int = 0
+    message: str = ""
+    logs: list[str] = Field(default_factory=list)
+
+
+class CustomLintRequest(BaseModel):
+    definition: CustomSourceDefinition
+
+
+class CustomLintItem(BaseModel):
+    # error 表示规则基本跑不起来，warning 表示能跑但大概率拿不到想要的结果
+    level: Literal["error", "warning"] = "warning"
+    field: str = ""
+    message: str = ""
+
+
+class CustomLintResponse(BaseModel):
+    ok: bool = True
+    items: list[CustomLintItem] = Field(default_factory=list)
 
 
 class CustomFetchHtmlRequest(BaseModel):

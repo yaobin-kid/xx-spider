@@ -6,9 +6,12 @@ import {
   deleteCustomSource,
   getNetworkSettings,
   getSavedToken,
+  getScrapeProgress,
   listCustomSources,
   listCustomScrapeLogs,
   listPlugins,
+  listScrapeFailures,
+  retryScrapeFailures,
   runScrape,
   testFlareSolverrConnection,
   testProxyConnection,
@@ -23,6 +26,8 @@ import type {
   NetworkTestResult,
   PluginItem,
   PluginSchemaField,
+  ScrapeFailure,
+  ScrapeProgress,
 } from "../types";
 import { CustomSourceWizard, ScraperGuide } from "./CustomSourceWizard";
 
@@ -83,6 +88,17 @@ function formatLogTime(iso: string): string {
   return date.toLocaleString();
 }
 
+/** 采集耗时：用开始/结束时间算出来，不用额外存字段。 */
+function formatLogDuration(startedAt: string, finishedAt: string): string {
+  if (!startedAt || !finishedAt) return "-";
+  const start = new Date(startedAt).getTime();
+  const end = new Date(finishedAt).getTime();
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return "-";
+  const seconds = Math.round((end - start) / 1000);
+  if (seconds < 60) return `${seconds} 秒`;
+  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+
 export function SettingsView({ onToast }: Props) {
   const [section, setSection] = useState<Section>("scrape");
   const [net, setNet] = useState<NetworkSettings | null>(null);
@@ -111,8 +127,31 @@ export function SettingsView({ onToast }: Props) {
   const [logSource, setLogSource] = useState<CustomSource | null>(null);
   const [scrapeLogs, setScrapeLogs] = useState<CustomScrapeLog[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
+  // 日志筛选：只看成功 / 只看失败
+  const [logFilter, setLogFilter] = useState<"all" | "ok" | "error">("all");
+  // 采集实时进度：采集接口是阻塞的，只能轮询快照
+  const [progress, setProgress] = useState<ScrapeProgress | null>(null);
+  // 失败条目队列：每个源的未解决失败条数
+  const [failureCounts, setFailureCounts] = useState<Record<string, number>>({});
+  const [failures, setFailures] = useState<ScrapeFailure[]>([]);
+  const [retrying, setRetrying] = useState(false);
+  const progressTimerRef = useRef<number | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadFailureCounts = async (sources: CustomSource[]) => {
+    const entries = await Promise.all(
+      sources.map(async (source) => {
+        try {
+          const res = await listScrapeFailures(source.id);
+          return [source.id, res.unresolvedCount] as const;
+        } catch {
+          return [source.id, 0] as const;
+        }
+      })
+    );
+    setFailureCounts(Object.fromEntries(entries));
+  };
 
   const loadAll = async () => {
     const [n, p, cs] = await Promise.all([
@@ -133,6 +172,7 @@ export function SettingsView({ onToast }: Props) {
     );
     setPlugins(p.items);
     setCustomSources(cs.items);
+    void loadFailureCounts(cs.items);
     const cfgMap: Record<string, Record<string, unknown>> = {};
     const jsonMap: Record<string, string> = {};
     for (const item of p.items) {
@@ -293,8 +333,11 @@ export function SettingsView({ onToast }: Props) {
   const loadScrapeLogs = async (source: CustomSource) => {
     setLogsLoading(true);
     try {
-      const res = await listCustomScrapeLogs(source.id, 10);
+      const res = await listCustomScrapeLogs(source.id, 50);
       setScrapeLogs(res.items);
+      const fails = await listScrapeFailures(source.id);
+      setFailures(fails.items);
+      setFailureCounts((prev) => ({ ...prev, [source.id]: fails.unresolvedCount }));
     } catch (e) {
       onToast(e instanceof Error ? e.message : "加载采集日志失败");
     } finally {
@@ -309,12 +352,105 @@ export function SettingsView({ onToast }: Props) {
     }
     setLogSource(source);
     setScrapeLogs([]);
+    setFailures([]);
     await loadScrapeLogs(source);
+  };
+
+  /** 把日志拼成纯文本，供一键复制 / 导出。 */
+  const buildLogsText = (logs: CustomScrapeLog[]) =>
+    logs
+      .map((log) => {
+        const head =
+          `[${formatLogTime(log.startedAt)}] ${log.status === "ok" ? "成功" : "失败"}` +
+          ` 耗时 ${formatLogDuration(log.startedAt, log.finishedAt)}` +
+          ` 解析 ${log.listItemCount} 入库 ${log.savedCount} 跳过 ${log.skippedCount}`;
+        return [head, log.message, ...log.logs].filter(Boolean).join("\n");
+      })
+      .join("\n\n----------------\n\n");
+
+  /** 当前筛选条件下的日志（全部 / 只看成功 / 只看失败）。 */
+  const pickLogs = () =>
+    logFilter === "all" ? scrapeLogs : scrapeLogs.filter((log) => log.status === logFilter);
+
+  const handleCopyLogs = async () => {
+    const text = buildLogsText(pickLogs());
+    if (!text) {
+      onToast("当前没有可复制的日志");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast("日志已复制到剪贴板");
+    } catch {
+      onToast("复制失败，请检查浏览器剪贴板权限");
+    }
+  };
+
+  const handleExportLogs = () => {
+    const logs = pickLogs();
+    if (logs.length === 0) {
+      onToast("当前没有可导出的日志");
+      return;
+    }
+    const blob = new Blob([buildLogsText(logs)], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${logSource?.name || "scrape"}-logs.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  /** 停止进度轮询（采集结束、组件卸载都要清掉定时器）。 */
+  const stopProgressPolling = () => {
+    if (progressTimerRef.current !== null) {
+      window.clearInterval(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+  };
+
+  /** 采集是阻塞调用，只能轮询进度快照来展示“跑到第几页、第几条”。 */
+  const startProgressPolling = () => {
+    stopProgressPolling();
+    const tick = async () => {
+      try {
+        setProgress(await getScrapeProgress());
+      } catch {
+        // 轮询失败不影响采集本身，下一次继续
+      }
+    };
+    void tick();
+    progressTimerRef.current = window.setInterval(tick, 900);
+  };
+
+  useEffect(() => stopProgressPolling, []);
+
+  const handleRetryFailures = async (source: CustomSource) => {
+    setRetrying(true);
+    startProgressPolling();
+    try {
+      const res = await retryScrapeFailures(source.id);
+      onToast(
+        res.attempted === 0
+          ? "失败队列为空，无需重试"
+          : `失败重试：成功 ${res.savedCount} 条` +
+              (res.failedCount > 0 ? `，仍失败 ${res.failedCount} 条` : "")
+      );
+      await loadScrapeLogs(source);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "重试失败");
+    } finally {
+      stopProgressPolling();
+      setProgress(null);
+      setRetrying(false);
+    }
   };
 
   const handleCollectCustom = async (source: CustomSource) => {
     setCollectingId(source.id);
     setCollectResult(null);
+    setProgress(null);
+    startProgressPolling();
     try {
       const pages = source.definition?.behavior?.maxPagesPerRun || 1;
       const res = await runScrape({ sourceId: source.id, pages, skipExisting: true });
@@ -325,7 +461,7 @@ export function SettingsView({ onToast }: Props) {
         `采集完成：新增 ${res.savedCount} 部，已存在跳过 ${res.skippedCount ?? 0} 部` +
           (tombstone > 0 ? `，墓碑跳过 ${tombstone} 部` : "") +
           (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "") +
-          (failed > 0 ? `，${failed} 部详情抓取失败` : "")
+          (failed > 0 ? `，${failed} 部详情抓取失败（可在日志里只重试失败条目）` : "")
       );
       setCollectResult({
         name: source.name,
@@ -334,12 +470,16 @@ export function SettingsView({ onToast }: Props) {
       });
       if (logSource?.id === source.id) {
         await loadScrapeLogs(source);
+      } else {
+        await loadFailureCounts(customSources);
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "采集失败";
       onToast(msg);
       setCollectResult({ name: source.name, message: msg, logs: [] });
     } finally {
+      stopProgressPolling();
+      setProgress(null);
       setCollectingId(null);
     }
   };
@@ -480,6 +620,13 @@ export function SettingsView({ onToast }: Props) {
   const downloaderPlugins = plugins.filter((p) => p.kind === "downloader");
   const enabledDownloaders = downloaderPlugins.filter((p) => p.enabled);
   const enabledScrapers = scraperPlugins.filter((p) => p.enabled);
+  const collectBusy = Boolean(collectingId) || retrying;
+  const progressPercent =
+    progress && progress.totalItems > 0
+      ? Math.min(100, Math.round((progress.processed / progress.totalItems) * 100))
+      : 0;
+  const visibleLogs =
+    logFilter === "all" ? scrapeLogs : scrapeLogs.filter((log) => log.status === logFilter);
 
   return (
     <div>
@@ -563,6 +710,26 @@ export function SettingsView({ onToast }: Props) {
               />
             </div>
 
+            {collectBusy && (
+              <div className="scrape-progress">
+                <div className="scrape-progress-head">
+                  <strong>{progress?.message || "正在启动采集…"}</strong>
+                  <span>
+                    {progress && progress.totalPages > 0
+                      ? `第 ${Math.max(1, progress.page)}/${progress.totalPages} 页 · 已处理 ${progress.processed}/${progress.totalItems || 0} 条`
+                      : ""}
+                  </span>
+                </div>
+                <div className="scrape-progress-bar">
+                  <span style={{ width: `${progressPercent}%` }} />
+                </div>
+                <p className="scrape-progress-foot">
+                  {progress?.currentTitle ? `当前：${progress.currentTitle} · ` : ""}
+                  入库 {progress?.savedCount ?? 0} 条 · 失败 {progress?.failedCount ?? 0} 条
+                </p>
+              </div>
+            )}
+
             {customSources.length === 0 ? (
               <p style={{ color: "var(--muted)", fontSize: 13 }}>
                 暂无自定义采集源。点击“新建采集源”，按 4 个步骤依次填写即可。
@@ -575,6 +742,11 @@ export function SettingsView({ onToast }: Props) {
                     <span className="tag-chip" style={{ marginLeft: 8 }}>
                       {source.enabled ? "已启用" : "已禁用"}
                     </span>
+                    {(failureCounts[source.id] ?? 0) > 0 && (
+                      <span className="tag-chip tag-chip-warn" style={{ marginLeft: 6 }}>
+                        失败 {failureCounts[source.id]} 条待重试
+                      </span>
+                    )}
                     <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
                       {source.id} · 列表规则 {Object.keys(source.definition?.list?.fields || {}).length} 项 ·
                       磁力方式 {source.definition?.detail?.magnets?.mode || "html"}
@@ -583,11 +755,20 @@ export function SettingsView({ onToast }: Props) {
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       className="btn btn-secondary btn-sm"
-                      disabled={collectingId === source.id}
+                      disabled={collectingId === source.id || retrying}
                       onClick={() => handleCollectCustom(source)}
                     >
                       {collectingId === source.id ? "采集中..." : "采集此源"}
                     </button>
+                    {(failureCounts[source.id] ?? 0) > 0 && (
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={retrying || collectingId === source.id}
+                        onClick={() => handleRetryFailures(source)}
+                      >
+                        {retrying ? "重试中..." : `重试失败 ${failureCounts[source.id]} 条`}
+                      </button>
+                    )}
                     <button
                       className={`btn btn-sm ${logSource?.id === source.id ? "btn-primary" : "btn-secondary"}`}
                       onClick={() => handleOpenLogs(source)}
@@ -972,10 +1153,23 @@ export function SettingsView({ onToast }: Props) {
               <div>
                 <strong>采集日志</strong>
                 <span className="scrape-drawer-sub">
-                  {logSource.name} · 最近 10 次
+                  {logSource.name} · 最近 50 次
                 </span>
               </div>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={logsLoading || retrying}
+                  onClick={() => handleRetryFailures(logSource)}
+                >
+                  {retrying ? "重试中..." : `重试失败条目 (${failures.length})`}
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={handleCopyLogs}>
+                  复制日志
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={handleExportLogs}>
+                  导出日志
+                </button>
                 <button
                   className="btn btn-secondary btn-sm"
                   disabled={logsLoading}
@@ -990,20 +1184,61 @@ export function SettingsView({ onToast }: Props) {
             </div>
 
             <div className="scrape-drawer-body">
+              <div className="scrape-log-filter">
+                {([
+                  ["all", `全部 ${scrapeLogs.length}`],
+                  ["ok", `成功 ${scrapeLogs.filter((l) => l.status === "ok").length}`],
+                  ["error", `失败 ${scrapeLogs.filter((l) => l.status !== "ok").length}`],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`scrape-log-filter-btn ${logFilter === key ? "active" : ""}`}
+                    onClick={() => setLogFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {failures.length > 0 && (
+                <div className="scrape-failure-box">
+                  <div className="scrape-failure-head">
+                    <strong>失败条目 {failures.length} 条</strong>
+                    <span>修好站点或规则后只重试这些条目，不用整源重跑</span>
+                  </div>
+                  <div className="scrape-failure-list">
+                    {failures.slice(0, 20).map((item) => (
+                      <div key={item.externalId} className="scrape-failure-row">
+                        <span className="scrape-failure-title">{item.title || item.externalId}</span>
+                        <span className="scrape-failure-error">
+                          {item.error} · 已尝试 {item.attempts} 次
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {logsLoading && scrapeLogs.length === 0 ? (
                 <p style={{ color: "var(--muted)", fontSize: 13 }}>加载中...</p>
-              ) : scrapeLogs.length === 0 ? (
+              ) : visibleLogs.length === 0 ? (
                 <p style={{ color: "var(--muted)", fontSize: 13 }}>
-                  还没有采集记录，点“采集此源”后每次执行都会在这里留痕。
+                  {scrapeLogs.length === 0
+                    ? "还没有采集记录，点“采集此源”后每次执行都会在这里留痕。"
+                    : "当前筛选条件下没有日志。"}
                 </p>
               ) : (
-                scrapeLogs.map((log) => (
-                  <details key={log.id} className="scrape-log-card" open={log === scrapeLogs[0]}>
+                visibleLogs.map((log) => (
+                  <details key={log.id} className="scrape-log-card" open={log === visibleLogs[0]}>
                     <summary>
                       <span className={`scrape-log-status ${log.status === "ok" ? "ok" : "error"}`}>
                         {log.status === "ok" ? "成功" : "失败"}
                       </span>
                       <span className="scrape-log-time">{formatLogTime(log.startedAt)}</span>
+                      <span className="scrape-log-duration">
+                        耗时 {formatLogDuration(log.startedAt, log.finishedAt)}
+                      </span>
                     </summary>
                     <div className="scrape-log-stats">
                       <span>解析 {log.listItemCount}</span>

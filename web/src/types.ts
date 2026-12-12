@@ -279,3 +279,60 @@ export interface CustomTestResult {
   missingFields?: string[];
   html?: string;
 }
+
+/** 采集实时进度：采集接口是阻塞调用，前端轮询这个快照展示进度。 */
+export interface ScrapeProgress {
+  running: boolean;
+  sourceId: string;
+  status: string;
+  page: number;
+  totalPages: number;
+  processed: number;
+  totalItems: number;
+  savedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  currentTitle: string;
+  message: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+/** 采集失败条目：详情补抓或入库失败时记录，可单独重试。 */
+export interface ScrapeFailure {
+  sourceId: string;
+  externalId: string;
+  title: string;
+  detailUrl: string;
+  error: string;
+  attempts: number;
+  firstFailedAt: string;
+  lastAttemptAt: string;
+  resolved: boolean;
+}
+
+export interface ScrapeFailuresResponse {
+  items: ScrapeFailure[];
+  unresolvedCount: number;
+}
+
+export interface ScrapeRetryResult {
+  sourceId: string;
+  attempted: number;
+  savedCount: number;
+  failedCount: number;
+  resolvedCount: number;
+  message: string;
+  logs: string[];
+}
+
+export interface CustomLintItem {
+  level: "error" | "warning";
+  field: string;
+  message: string;
+}
+
+export interface CustomLintResult {
+  ok: boolean;
+  items: CustomLintItem[];
+}

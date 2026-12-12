@@ -10,11 +10,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from ..deps import AppContainer, get_container, get_current_user
 from ..models import (
     CustomFetchHtmlRequest,
+    CustomLintRequest,
+    CustomLintResponse,
     CustomScrapeLogsResponse,
     CustomSourcePayload,
     CustomSourceUpdatePayload,
     CustomTestDetailRequest,
     CustomTestListRequest,
+    ScrapeFailuresResponse,
+    ScrapeRetryResponse,
     UserInfo,
 )
 
@@ -93,14 +97,64 @@ async def clear_custom_source_movies(
 @router.get("/custom-sources/{source_id}/logs", response_model=CustomScrapeLogsResponse)
 def list_custom_source_logs(
     source_id: str,
-    limit: int = Query(default=10, ge=1, le=50),
+    limit: int = Query(default=50, ge=1, le=50),
     _: UserInfo = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> CustomScrapeLogsResponse:
-    """采集日志：每个源默认返回最近 10 条（含解析数 / 入库数 / 跳过数 / 墓碑跳过数）。"""
+    """采集日志：每个源默认返回最近 50 条（含解析数 / 入库数 / 跳过数 / 墓碑跳过数）。"""
     if not source_id.startswith("custom_"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
     return CustomScrapeLogsResponse(items=container.movies.list_scrape_logs(source_id, limit=limit))
+
+
+@router.get("/custom-sources/{source_id}/failures", response_model=ScrapeFailuresResponse)
+def list_custom_source_failures(
+    source_id: str,
+    includeResolved: bool = Query(default=False),
+    limit: int = Query(default=200, ge=1, le=500),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> ScrapeFailuresResponse:
+    """失败条目队列：详情补抓/入库失败的条目，可单独重试。"""
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    items = container.movies.list_scrape_failures(
+        source_id, include_resolved=includeResolved, limit=limit
+    )
+    unresolved = container.movies.count_scrape_failures(source_id)
+    return ScrapeFailuresResponse(items=items, unresolvedCount=unresolved)
+
+
+@router.post("/custom-sources/{source_id}/failures/retry", response_model=ScrapeRetryResponse)
+async def retry_custom_source_failures(
+    source_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> ScrapeRetryResponse:
+    """只重试失败队列里的条目，不用整源重跑。"""
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    try:
+        return ScrapeRetryResponse(
+            **(await container.movies.retry_scrape_failures(source_id, limit=limit))
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/custom-sources/lint", response_model=CustomLintResponse)
+def lint_custom_source(
+    payload: CustomLintRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> CustomLintResponse:
+    """规则自检：保存/测试前先跑一遍静态检查，给出可操作的修改建议。"""
+    items = container.custom_scraper.lint_definition(payload.definition)
+    has_error = any(item.level == "error" for item in items)
+    return CustomLintResponse(ok=not has_error, items=items)
 
 
 @router.post("/custom-sources/fetch-html")

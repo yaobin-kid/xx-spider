@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   createCustomSource,
   fetchCustomHtml,
+  lintCustomSource,
   testCustomDetail,
   testCustomList,
   testCustomMagnet,
@@ -10,6 +11,7 @@ import {
 import type { MagnetRequestTestResult } from "../api";
 import type {
   CustomDefinition,
+  CustomLintItem,
   CustomSource,
   CustomTestResult,
   FieldRule,
@@ -150,6 +152,8 @@ export function ScraperGuide() {
             填写站点根地址、第一页列表地址；如果有分页，在“分页模板”里用{" "}
             <code>{"{page}"}</code> 表示页码，例如{" "}
             <code>https://www.example.com/list/page/{"{page}"}</code>。
+            如果站点是查询参数分页（<code>?page=1</code>），直接把第一页地址粘进去即可，
+            采集时会自动把 <code>page</code> 参数换成对应页码。
             再填写列表条目选择器，通常就是每部影片的外层容器，如 <code>div.item</code>。
           </p>
         </li>
@@ -548,6 +552,8 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const [detectedVars, setDetectedVars] = useState<Array<{ name: string; value: string }>>([]);
   const [magnetTest, setMagnetTest] = useState<MagnetRequestTestResult | null>(null);
   const [detailUrl, setDetailUrl] = useState("");
+  // 规则自检结果：保存/测试时提示“这个规则大概率跑不出数据”的地方
+  const [lintIssues, setLintIssues] = useState<CustomLintItem[]>([]);
   const [varsText, setVarsText] = useState(
     JSON.stringify(
       (editing?.definition.detail.magnets.vars || []).length > 0
@@ -601,7 +607,8 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   const listUrl = () => {
     const cfg = definition.list;
     if (cfg.firstPageUrl) return cfg.firstPageUrl;
-    return cfg.urlTemplate.replace("{page}", "2").replace("{baseUrl}", definition.baseUrl);
+    // 预览必须跟真实采集的第一页一致，否则会误以为采集跳过了第一页
+    return cfg.urlTemplate.replace("{page}", "1").replace("{baseUrl}", definition.baseUrl);
   };
 
   const handleFetchHtml = async (url: string) => {
@@ -626,9 +633,23 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     }
   };
 
+  /** 规则自检：静态检查选择器/分页/详情模板/磁力规则，返回问题列表。 */
+  const runLint = async (definitionToCheck: CustomDefinition) => {
+    try {
+      const res = await lintCustomSource(definitionToCheck);
+      setLintIssues(res.items);
+      return res.items;
+    } catch {
+      // 自检失败不阻塞测试与保存
+      return [];
+    }
+  };
+
   const handleTestList = async () => {
     setBusy(true);
     try {
+      // 先做静态自检，规则明显不对时不必等请求回来才发现
+      await runLint(definition);
       const res = await testCustomList(definition, 1);
       setListResult(res);
       onToast(res.message);
@@ -782,12 +803,17 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     };
     setBusy(true);
     try {
+      const issues = await runLint(finalDef);
+      const errors = issues.filter((item) => item.level === "error");
       if (editing) {
         await updateCustomSource(editing.id, { name: name.trim(), definition: finalDef });
       } else {
         await createCustomSource({ name: name.trim(), enabled: true, definition: finalDef });
       }
-      onToast(editing ? "采集源已更新" : "采集源已创建，可在影片库“立即采集入库”时选择它");
+      onToast(
+        (editing ? "采集源已更新" : "采集源已创建，可在影片库“立即采集入库”时选择它") +
+          (errors.length > 0 ? `；另有 ${errors.length} 条规则错误需要修正` : "")
+      );
       onSaved();
     } catch (e) {
       onToast(e instanceof Error ? e.message : "保存失败");
@@ -898,10 +924,10 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               </div>
             </div>
             <div className="field">
-              <label>列表分页模板（{`{page}`} 会替换为页码）</label>
+              <label>列表分页模板（{"{page}"} 会替换为页码；也可直接粘贴带 page=1 的第一页地址）</label>
               <input
                 value={definition.list.urlTemplate}
-                placeholder="https://www.example.com/list/page/{page}"
+                placeholder="https://www.example.com/list/page/{page} 或 https://xxx.com/list?page=1"
                 onChange={(e) => patch((d) => (d.list.urlTemplate = e.target.value))}
               />
             </div>
@@ -1875,6 +1901,32 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
       )}
 
         </div>
+
+        {lintIssues.length > 0 && (
+          <div className="cs-lint">
+            <div className="cs-lint-head">
+              <strong>规则自检发现 {lintIssues.length} 处需要确认</strong>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setLintIssues([])}
+              >
+                忽略
+              </button>
+            </div>
+            <ul className="cs-lint-list">
+              {lintIssues.map((item, idx) => (
+                <li key={`${item.field}-${idx}`} className={`cs-lint-item ${item.level}`}>
+                  <span className="cs-lint-level">{item.level === "error" ? "错误" : "提醒"}</span>
+                  <div>
+                    <code>{item.field}</code>
+                    <p>{item.message}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <footer className="cs-wizard-footer">
           <button

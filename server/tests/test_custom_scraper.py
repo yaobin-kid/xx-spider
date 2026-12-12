@@ -32,6 +32,7 @@ from server.app.services.custom_scraper_service import (
     _best_image_src,
     _inline_decoded_html,
     _pick_largest_srcset,
+    apply_page_to_url,
     extract_value,
 )
 
@@ -509,6 +510,39 @@ def test_delete_custom_source_removes_collected_movies(test_client: TestClient) 
     assert test_client.get("/api/movies", headers=headers).json()["total"] == 0
 
 
+def test_list_url_page_placeholder_and_query_param() -> None:
+    """列表地址：{page} 占位符和 ?page=1 查询参数都要能正确翻页（第一页从 1 开始）。"""
+    assert apply_page_to_url("https://a.example/list/page/{page}", 1) == (
+        "https://a.example/list/page/1"
+    )
+    assert apply_page_to_url("https://a.example/list/page/{page}", 3) == (
+        "https://a.example/list/page/3"
+    )
+    first = "https://javquery.cc/fc2.html?Ttype=1&other=abc&page=1&sort=DESC&tag=all"
+    assert apply_page_to_url(first, 1) == first
+    assert "page=2" in apply_page_to_url(first, 2)
+    # 其它参数原样保留，不会被重排或重新编码
+    assert "other=abc" in apply_page_to_url(first, 2)
+    assert "tag=all" in apply_page_to_url(first, 2)
+    # 完全不含页码的地址保持原样
+    assert apply_page_to_url("https://a.example/list", 2) == "https://a.example/list"
+
+
+def test_build_list_url_uses_first_page_then_query_param(test_client: TestClient) -> None:
+    service = test_client.app.state.container.custom_scraper
+    definition = CustomSourceDefinition.model_validate(
+        {
+            "baseUrl": "https://javquery.cc",
+            "list": {
+                "urlTemplate": "https://javquery.cc/fc2.html?page=1&sort=DESC",
+                "itemSelector": "div.col",
+            },
+        }
+    )
+    assert service.build_list_url(definition, 1) == "https://javquery.cc/fc2.html?page=1&sort=DESC"
+    assert service.build_list_url(definition, 2) == "https://javquery.cc/fc2.html?page=2&sort=DESC"
+
+
 def test_srcset_and_lazy_image_pick_best_url() -> None:
     assert (
         _pick_largest_srcset("t.jpg 320w, m.jpg 640w, l.jpg 1280w")
@@ -701,3 +735,145 @@ def test_force_render_without_engine_reports_hint(
         )
     assert "Playwright" in str(excinfo.value)
     assert definition.list.fields["detailUrl"].attr == "href"
+
+
+def test_scrape_progress_snapshot_reports_state(test_client: TestClient) -> None:
+    """采集进度：没跑过时是 idle，跑完之后能看到最后一次的统计。"""
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    idle = test_client.get("/api/scrape/progress", headers=headers)
+    assert idle.status_code == 200
+    assert idle.json()["running"] is False
+    assert idle.json()["status"] == "idle"
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "进度源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    source_id = created.json()["id"]
+    run = test_client.post(
+        "/api/scrape/run",
+        json={
+            "sourceId": source_id,
+            "action": "list",
+            "page": 1,
+            "pages": 1,
+            "skipExisting": True,
+            "fetchDetails": True,
+        },
+        headers=headers,
+    )
+    assert run.status_code == 200
+
+    progress = test_client.get("/api/scrape/progress", headers=headers).json()
+    assert progress["running"] is False
+    assert progress["status"] == "ok"
+    assert progress["sourceId"] == source_id
+    assert progress["page"] == 1
+    assert progress["totalPages"] == 1
+    assert progress["totalItems"] == 2
+    assert progress["processed"] == 2
+    assert progress["savedCount"] == 1
+    assert progress["startedAt"]
+    assert progress["finishedAt"]
+
+
+def test_scrape_failures_are_queued_and_can_be_retried(test_client: TestClient) -> None:
+    """失败条目：详情抓取失败会进失败队列，修好之后可以只重试失败条目。"""
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    service = test_client.app.state.container.custom_scraper
+    movies = test_client.app.state.container.movies
+    original_fetch = service._fetch_text
+    state = {"fail_detail": True}
+
+    async def flaky_fetch(url: str, **kwargs: Any) -> Any:
+        if state["fail_detail"] and "/detail/AAA-001" in url:
+            raise RuntimeError("模拟详情页 502")
+        return await original_fetch(url, **kwargs)
+
+    service._fetch_text = flaky_fetch  # type: ignore[method-assign]
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "失败队列源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    source_id = created.json()["id"]
+    payload = {
+        "sourceId": source_id,
+        "action": "list",
+        "page": 1,
+        "pages": 1,
+        "skipExisting": True,
+        "fetchDetails": True,
+    }
+    run = test_client.post("/api/scrape/run", json=payload, headers=headers)
+    assert run.status_code == 200
+    assert run.json()["detailFailedCount"] == 1
+    assert run.json()["savedCount"] == 0
+
+    failures = test_client.get(
+        f"/api/custom-sources/{source_id}/failures", headers=headers
+    ).json()
+    assert failures["unresolvedCount"] == 1
+    assert failures["items"][0]["externalId"] == "AAA-001"
+    assert "详情抓取失败" in failures["items"][0]["error"]
+
+    # 站点恢复后只重试失败条目
+    state["fail_detail"] = False
+    retried = test_client.post(
+        f"/api/custom-sources/{source_id}/failures/retry", headers=headers
+    )
+    assert retried.status_code == 200
+    retry_body = retried.json()
+    assert retry_body["attempted"] == 1
+    assert retry_body["savedCount"] == 1
+    assert retry_body["failedCount"] == 0
+    assert retry_body["resolvedCount"] == 1
+    assert test_client.get("/api/movies?sourceId=%s" % source_id, headers=headers).json()[
+        "total"
+    ] == 1
+
+    after = test_client.get(f"/api/custom-sources/{source_id}/failures", headers=headers).json()
+    assert after["unresolvedCount"] == 0
+    assert after["items"] == []
+
+    # 补偿重试同样会写一条采集日志，方便回溯
+    logs = test_client.get(f"/api/custom-sources/{source_id}/logs", headers=headers).json()
+    assert any(log["message"].startswith("[失败重试]") for log in logs["items"])
+
+    # 队列为空时再点重试不应该报错
+    empty = test_client.post(f"/api/custom-sources/{source_id}/failures/retry", headers=headers)
+    assert empty.status_code == 200
+    assert empty.json()["attempted"] == 0
+
+
+def test_lint_definition_reports_actionable_issues(test_client: TestClient) -> None:
+    """规则自检：空选择器/分页缺 page/详情模板缺占位符都要给出提示。"""
+    headers = _login_headers(test_client)
+
+    bad = test_client.post(
+        "/api/custom-sources/lint",
+        json={"definition": {"baseUrl": "", "list": {"maxPages": 3}}},
+        headers=headers,
+    )
+    assert bad.status_code == 200, bad.text
+    body = bad.json()
+    assert body["ok"] is False
+    fields = {item["field"] for item in body["items"]}
+    assert "list.itemSelector" in fields
+    assert "list.urlTemplate" in fields
+
+    good = test_client.post(
+        "/api/custom-sources/lint",
+        json={"definition": DEFINITION},
+        headers=headers,
+    )
+    assert good.status_code == 200
+    issues = good.json()["items"]
+    # 分页模板带 {page}，不该再提示分页问题
+    assert all("page 参数" not in item["message"] for item in issues)

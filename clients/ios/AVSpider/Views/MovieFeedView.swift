@@ -379,6 +379,9 @@ struct MovieFeedView: View {
     @State private var didInitialLoad = false
     @State private var showSimilarBoard = false
     @State private var showScrapeLogs = false
+    @State private var showSettings = false
+    /// 采集进度：采集接口是阻塞调用，靠轮询快照显示“跑到第几页”
+    @State private var scrapeProgress: ScrapeProgress?
 
     private let columns = [
         GridItem(.flexible(), spacing: 12),
@@ -391,6 +394,9 @@ struct MovieFeedView: View {
                 Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
 
                 VStack(spacing: 0) {
+                    if scraping, let scrapeProgress {
+                        scrapeProgressBanner(scrapeProgress)
+                    }
                     ScrollView {
                         // 筛选栏跟随内容滚动：在顶部时可见，往下滑自然移出屏幕，不占固定区域
                         filterBar
@@ -490,9 +496,9 @@ struct MovieFeedView: View {
                     }
 
                     Button {
-                        Task { await api.logout() }
+                        showSettings = true
                     } label: {
-                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                        Image(systemName: "gearshape")
                     }
                 }
             }
@@ -520,6 +526,10 @@ struct MovieFeedView: View {
                 ScrapeLogsView(initialSourceId: selectedSource)
                     .environmentObject(api)
             }
+            .sheet(isPresented: $showSettings) {
+                SettingsView()
+                    .environmentObject(api)
+            }
             .task {
                 // 从详情页返回时 .task 可能重新执行，这里保证只在首次进入时加载，
                 // 否则会把 currentPage 重置为 1、列表退回第一页
@@ -530,9 +540,43 @@ struct MovieFeedView: View {
         }
     }
 
+    /// 采集中的实时进度条：第几页 / 已处理几条 / 入库与失败数
+    private func scrapeProgressBanner(_ progress: ScrapeProgress) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(progress.message.isEmpty ? "正在采集…" : progress.message)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer()
+                if progress.totalPages > 0 {
+                    Text("第 \(max(1, progress.page))/\(progress.totalPages) 页")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            ProgressView(
+                value: progress.totalItems > 0
+                    ? min(1, Double(progress.processed) / Double(progress.totalItems))
+                    : 0
+            )
+            .tint(.white)
+            Text(
+                "入库 \(progress.savedCount) 条 · 失败 \(progress.failedCount) 条"
+                    + (progress.currentTitle.isEmpty ? "" : " · 当前：\(progress.currentTitle)")
+            )
+            .font(.caption2)
+            .foregroundStyle(.white.opacity(0.75))
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.35))
+    }
+
     /// 首页筛选栏，作为滚动内容的第一块，随页面滚动自然隐藏。
-    private var filterBar: some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private var filterBar: some View {        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Text("筛选")
                     .font(.caption2.bold())
@@ -767,12 +811,22 @@ struct MovieFeedView: View {
             return
         }
         scraping = true
+        scrapeProgress = nil
+        // 采集接口阻塞，只能轮询进度快照并实时展示“第几页 / 第几条”
+        let poll = Task {
+            while !Task.isCancelled {
+                if let snapshot = try? await api.fetchScrapeProgress() {
+                    scrapeProgress = snapshot
+                }
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
+        }
         do {
             let res = try await api.runScrape(sourceId: targetSource)
             let failed = res.detailFailedCount ?? 0
             let noMagnet = res.noMagnetSkipped ?? 0
             let tombstone = res.tombstoneSkipped ?? 0
-            let extra = failed > 0 ? "，\(failed) 部详情抓取失败" : ""
+            let extra = failed > 0 ? "，\(failed) 部详情抓取失败（可在日志里只重试失败条目）" : ""
             let magnetNote = noMagnet > 0 ? "，\(noMagnet) 部无磁力未入库" : ""
             let tombNote = tombstone > 0 ? "，墓碑跳过 \(tombstone) 部" : ""
             showToast(
@@ -782,6 +836,8 @@ struct MovieFeedView: View {
         } catch {
             showToast(error.localizedDescription)
         }
+        poll.cancel()
+        scrapeProgress = nil
         scraping = false
     }
 }

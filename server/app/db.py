@@ -156,6 +156,23 @@ CREATE TABLE IF NOT EXISTS custom_scrape_logs (
 
 CREATE INDEX IF NOT EXISTS idx_custom_scrape_logs_source
     ON custom_scrape_logs (source_id, id DESC);
+
+-- 采集失败条目队列：详情补抓/入库失败的条目单独留痕，支持“只重试失败条目”
+CREATE TABLE IF NOT EXISTS scrape_failures (
+    source_id TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    detail_url TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 1,
+    first_failed_at TEXT NOT NULL,
+    last_attempt_at TEXT NOT NULL,
+    resolved INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source_id, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scrape_failures_source
+    ON scrape_failures (source_id, resolved, last_attempt_at DESC);
 """
 
 MOVIE_MIGRATIONS = (

@@ -1,9 +1,10 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import {
   clearFailedDownloads,
   getMe,
   getSavedServerUrl,
   getSavedToken,
+  getScrapeProgress,
   getSources,
   listDownloadHistory,
   listMovies,
@@ -17,7 +18,7 @@ import {
 import { AuthCoverImage } from "./components/AuthCoverImage";
 import { MovieDetailModal } from "./components/MovieDetailModal";
 import { SettingsView } from "./components/SettingsView";
-import type { DownloadTask, MovieSummary, UserInfo } from "./types";
+import type { DownloadTask, MovieSummary, ScrapeProgress, UserInfo } from "./types";
 
 const STATUS_LABELS: Record<string, string> = {
   not_downloaded: "未下载",
@@ -55,6 +56,9 @@ export function App() {
   const [viewedFilter, setViewedFilter] = useState("all");
   const [keyword, setKeyword] = useState("");
   const [scraping, setScraping] = useState(false);
+  /** 采集是阻塞接口，这里轮询进度快照来显示“跑到第几页”。 */
+  const [scrapeProgress, setScrapeProgress] = useState<ScrapeProgress | null>(null);
+  const progressTimerRef = useRef<number | null>(null);
 
   const [selectedMovieId, setSelectedMovieId] = useState<number | null>(null);
   const [history, setHistory] = useState<DownloadTask[]>([]);
@@ -161,6 +165,28 @@ export function App() {
     }
   };
 
+  const stopProgressPolling = () => {
+    if (progressTimerRef.current !== null) {
+      window.clearInterval(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+  };
+
+  const startProgressPolling = () => {
+    stopProgressPolling();
+    const tick = async () => {
+      try {
+        setScrapeProgress(await getScrapeProgress());
+      } catch {
+        // 轮询失败不影响采集本身
+      }
+    };
+    void tick();
+    progressTimerRef.current = window.setInterval(tick, 900);
+  };
+
+  useEffect(() => stopProgressPolling, []);
+
   const handleScrape = async () => {
     const targetSource = sourceFilter || sources[0]?.id || "";
     if (!targetSource) {
@@ -169,6 +195,8 @@ export function App() {
     }
     setScraping(true);
     setScrapeResult(null);
+    setScrapeProgress(null);
+    startProgressPolling();
     try {
       const res = await runScrape({ sourceId: targetSource, keyword, pages: 1, skipExisting: true });
       await refreshMovies();
@@ -179,7 +207,7 @@ export function App() {
         `采集完成：新增 ${res.savedCount} 部，跳过已入库 ${res.skippedCount ?? 0} 部` +
           (tombstone > 0 ? `，墓碑跳过 ${tombstone} 部` : "") +
           (noMagnet > 0 ? `，${noMagnet} 部无磁力未入库` : "") +
-          (failed > 0 ? `，${failed} 部详情抓取失败（可稍后重试）` : "")
+          (failed > 0 ? `，${failed} 部详情抓取失败（可在设置里只重试失败条目）` : "")
       );
       setScrapeResult({
         message: res.message || "",
@@ -190,6 +218,8 @@ export function App() {
       showToast(msg);
       setScrapeResult({ message: msg, logs: [] });
     } finally {
+      stopProgressPolling();
+      setScrapeProgress(null);
       setScraping(false);
     }
   };
@@ -327,9 +357,47 @@ export function App() {
                 搜索
               </button>
               <button className="btn btn-primary" disabled={scraping} onClick={handleScrape}>
-                {scraping ? "采集中..." : "立即采集入库"}
+                {scraping
+                  ? scrapeProgress && scrapeProgress.totalPages > 0
+                    ? `采集中 ${scrapeProgress.page}/${scrapeProgress.totalPages} 页`
+                    : "采集中..."
+                  : "立即采集入库"}
               </button>
             </div>
+
+            {scraping && (
+              <div className="scrape-progress">
+                <div className="scrape-progress-head">
+                  <strong>{scrapeProgress?.message || "正在启动采集…"}</strong>
+                  <span>
+                    {scrapeProgress && scrapeProgress.totalItems > 0
+                      ? `已处理 ${scrapeProgress.processed}/${scrapeProgress.totalItems} 条`
+                      : ""}
+                  </span>
+                </div>
+                <div className="scrape-progress-bar">
+                  <span
+                    style={{
+                      width: `${
+                        scrapeProgress && scrapeProgress.totalItems > 0
+                          ? Math.min(
+                              100,
+                              Math.round(
+                                (scrapeProgress.processed / scrapeProgress.totalItems) * 100
+                              )
+                            )
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <p className="scrape-progress-foot">
+                  入库 {scrapeProgress?.savedCount ?? 0} 条 · 失败{" "}
+                  {scrapeProgress?.failedCount ?? 0} 条
+                  {scrapeProgress?.currentTitle ? ` · 当前：${scrapeProgress.currentTitle}` : ""}
+                </p>
+              </div>
+            )}
 
             {scrapeResult && (
               <div className="collect-result">

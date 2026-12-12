@@ -44,6 +44,11 @@ COVER_TIMEOUT_MS = 15000
 COVER_FAIL_TTL = 600.0
 COVER_CONCURRENCY = 6
 
+# 采集失败重试：详情页失败重试 2 次（间隔递增），列表页失败重试 1 次
+DETAIL_RETRY_TIMES = 2
+PAGE_RETRY_TIMES = 1
+PAGE_RETRY_DELAY = 2.0
+
 
 def _is_recent(created_at: str, window: timedelta = NEW_WINDOW) -> bool:
     if not created_at:
@@ -154,6 +159,8 @@ class MovieService:
         self.plugins = plugins
         self.custom = custom
         self._scraping = False
+        # 采集进度快照：采集接口是同步阻塞的，前端靠轮询这个快照展示“跑到哪了”
+        self._scrape_progress: dict[str, Any] = {}
         self._cover_sem = asyncio.Semaphore(COVER_CONCURRENCY)
         self._cover_fail: dict[int, float] = {}
 
@@ -949,15 +956,76 @@ class MovieService:
         self._scraping = True
         source_id = str(kwargs.get("source_id") or "")
         started_at = utc_now_iso()
+        self._scrape_progress = {
+            "running": True,
+            "sourceId": source_id,
+            "status": "running",
+            "page": 0,
+            "totalPages": 0,
+            "processed": 0,
+            "totalItems": 0,
+            "savedCount": 0,
+            "skippedCount": 0,
+            "failedCount": 0,
+            "currentTitle": "",
+            "message": "正在启动采集…",
+            "startedAt": started_at,
+            "finishedAt": "",
+        }
         try:
             result = await self._run_scrape_impl(**kwargs)
         except Exception as exc:
             self._record_scrape_log(source_id, started_at, status="error", message=str(exc))
+            self._update_progress(
+                running=False,
+                status="error",
+                finishedAt=utc_now_iso(),
+                message=f"采集失败：{exc}",
+            )
             raise
         finally:
             self._scraping = False
         self._record_scrape_log(source_id, started_at, status="ok", result=result)
+        self._update_progress(
+            running=False,
+            status="ok",
+            finishedAt=utc_now_iso(),
+            message=str(result.get("message") or "采集完成"),
+            savedCount=int(result.get("savedCount") or 0),
+            skippedCount=int(result.get("skippedCount") or 0),
+            failedCount=int(result.get("detailFailedCount") or 0),
+        )
         return result
+
+    def _update_progress(self, **fields: Any) -> None:
+        """更新采集进度快照（增量覆盖，未传的字段保持原值）。"""
+        progress = getattr(self, "_scrape_progress", None)
+        if not isinstance(progress, dict):
+            self._scrape_progress = {}
+            progress = self._scrape_progress
+        progress.update(fields)
+
+    def get_scrape_progress(self) -> dict[str, Any]:
+        """返回当前（或最近一次）采集任务的进度快照，供前端轮询展示。"""
+        progress = getattr(self, "_scrape_progress", None)
+        if not isinstance(progress, dict) or not progress:
+            return {
+                "running": False,
+                "sourceId": "",
+                "status": "idle",
+                "page": 0,
+                "totalPages": 0,
+                "processed": 0,
+                "totalItems": 0,
+                "savedCount": 0,
+                "skippedCount": 0,
+                "failedCount": 0,
+                "currentTitle": "",
+                "message": "当前没有采集任务",
+                "startedAt": "",
+                "finishedAt": "",
+            }
+        return dict(progress)
 
     def _record_scrape_log(
         self,
@@ -968,7 +1036,7 @@ class MovieService:
         result: dict[str, Any] | None = None,
         message: str = "",
     ) -> None:
-        """给自定义采集源留一条采集日志，并只保留该源最近 10 条。"""
+        """给自定义采集源留一条采集日志，并只保留该源最近 50 条。"""
         if not source_id.startswith("custom_"):
             return
         result = result or {}
@@ -1003,7 +1071,7 @@ class MovieService:
                     """,
                     row,
                 )
-                # 每个采集源只保留最近 10 条日志
+                # 每个采集源只保留最近 50 条日志
                 conn.execute(
                     """
                     DELETE FROM custom_scrape_logs
@@ -1011,7 +1079,7 @@ class MovieService:
                         SELECT id FROM custom_scrape_logs
                         WHERE source_id = ?
                         ORDER BY id DESC
-                        LIMIT 10
+                        LIMIT 50
                     )
                     """,
                     (source_id, source_id),
@@ -1019,7 +1087,7 @@ class MovieService:
         except Exception as exc:  # 日志写入失败不能影响采集结果
             logger.warning("写入采集日志失败 %s: %s", source_id, exc)
 
-    def list_scrape_logs(self, source_id: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    def list_scrape_logs(self, source_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """返回某个采集源最近的采集日志（按时间倒序）。"""
         limit = max(1, min(int(limit), 50))
         with self.db.session() as conn:
@@ -1057,6 +1125,261 @@ class MovieService:
                 }
             )
         return logs
+
+    # ------------------------------------------------------------------
+    # 采集失败条目队列：详情补抓 / 入库失败的条目单独留痕，可只重试这些条目
+    # ------------------------------------------------------------------
+
+    def _record_scrape_failure(
+        self, source_id: str, item: dict[str, Any], error: str
+    ) -> None:
+        """把一条失败的采集条目写入失败队列（同一源同一外链只保留一条）。"""
+        if not source_id.startswith("custom_"):
+            return
+        ext_id = str(item.get("externalId") or "").strip()
+        if not ext_id:
+            return
+        now = utc_now_iso()
+        title = str(item.get("title") or item.get("code") or ext_id)
+        detail_url = str(item.get("detailUrl") or "")
+        try:
+            with self.db.session() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO scrape_failures (
+                        source_id, external_id, title, detail_url, error,
+                        attempts, first_failed_at, last_attempt_at, resolved
+                    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 0)
+                    ON CONFLICT(source_id, external_id) DO UPDATE SET
+                        title = excluded.title,
+                        detail_url = excluded.detail_url,
+                        error = excluded.error,
+                        attempts = scrape_failures.attempts + 1,
+                        last_attempt_at = excluded.last_attempt_at,
+                        resolved = 0
+                    """,
+                    (source_id, ext_id, title, detail_url, error, now, now),
+                )
+        except Exception as exc:  # 记录失败不能影响采集主流程
+            logger.warning("写入失败条目失败 %s/%s: %s", source_id, ext_id, exc)
+
+    def _resolve_scrape_failure(self, source_id: str, external_id: str) -> None:
+        """条目入库成功后，把它从失败队列里标记为已解决。"""
+        if not source_id.startswith("custom_") or not external_id:
+            return
+        try:
+            with self.db.session() as conn:
+                conn.execute(
+                    """
+                    UPDATE scrape_failures SET resolved = 1, error = ''
+                    WHERE source_id = ? AND external_id = ? AND resolved = 0
+                    """,
+                    (source_id, external_id),
+                )
+        except Exception as exc:
+            logger.warning("更新失败队列状态失败 %s/%s: %s", source_id, external_id, exc)
+
+    def count_scrape_failures(self, source_id: str) -> int:
+        """未解决的失败条目数量（给采集源列表做角标）。"""
+        if not source_id.startswith("custom_"):
+            return 0
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT COUNT(1) AS c FROM scrape_failures WHERE source_id = ? AND resolved = 0",
+                (source_id,),
+            ).fetchone()
+        return int(row["c"] if row else 0)
+
+    def list_scrape_failures(
+        self, source_id: str, *, include_resolved: bool = False, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """返回某采集源的失败条目（默认只看未解决的）。"""
+        if not source_id.startswith("custom_"):
+            return []
+        limit = max(1, min(int(limit), 500))
+        where = "source_id = ?" + ("" if include_resolved else " AND resolved = 0")
+        with self.db.session() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM scrape_failures
+                WHERE {where}
+                ORDER BY resolved ASC, last_attempt_at DESC
+                LIMIT ?
+                """,
+                (source_id, limit),
+            ).fetchall()
+        return [
+            {
+                "sourceId": r["source_id"],
+                "externalId": r["external_id"],
+                "title": r["title"],
+                "detailUrl": r["detail_url"],
+                "error": r["error"],
+                "attempts": int(r["attempts"]),
+                "firstFailedAt": r["first_failed_at"],
+                "lastAttemptAt": r["last_attempt_at"],
+                "resolved": bool(r["resolved"]),
+            }
+            for r in rows
+        ]
+
+    async def retry_scrape_failures(self, source_id: str, *, limit: int = 100) -> dict[str, Any]:
+        """只重试失败队列里的条目：重新补抓详情 → 尝试入库 → 成功则移出队列。"""
+        if not source_id.startswith("custom_"):
+            raise ValueError("仅自定义采集源支持失败重试")
+        if self._scraping:
+            raise RuntimeError("已有采集任务正在执行，请稍后再试")
+
+        failures = self.list_scrape_failures(source_id, limit=limit)
+        if not failures:
+            return {
+                "sourceId": source_id,
+                "attempted": 0,
+                "savedCount": 0,
+                "failedCount": 0,
+                "resolvedCount": 0,
+                "message": "失败队列为空，无需重试",
+                "logs": [],
+            }
+
+        self._scraping = True
+        started_at = utc_now_iso()
+        self._scrape_progress = {
+            "running": True,
+            "sourceId": source_id,
+            "status": "running",
+            "page": 1,
+            "totalPages": 1,
+            "processed": 0,
+            "totalItems": len(failures),
+            "savedCount": 0,
+            "skippedCount": 0,
+            "failedCount": 0,
+            "currentTitle": "",
+            "message": f"准备重试 {len(failures)} 条失败条目",
+            "startedAt": started_at,
+            "finishedAt": "",
+        }
+        logs: list[str] = []
+        saved = 0
+        failed = 0
+        resolved = 0
+
+        def add_log(line: str) -> None:
+            if len(logs) < 200:
+                logs.append(line)
+
+        try:
+            try:
+                self.custom.ensure_definition(source_id)
+            except ValueError as exc:
+                raise PluginError(str(exc)) from exc
+            context: dict[str, Any] = {}
+            total = len(failures)
+            for idx, row in enumerate(failures, 1):
+                ext_id = str(row.get("externalId") or "")
+                label = str(row.get("title") or ext_id or "未知影片")
+                tag = f"[{idx}/{total}]"
+                self._update_progress(
+                    processed=idx,
+                    currentTitle=label,
+                    message=f"{tag} 重试 {label}",
+                )
+                add_log(f"{tag} {label}：开始重试")
+                if ext_id and self._is_tombstoned(source_id, ext_id):
+                    self._resolve_scrape_failure(source_id, ext_id)
+                    resolved += 1
+                    add_log(f"{tag} {label}：已删除过（墓碑），移出失败队列")
+                    continue
+                item: dict[str, Any] = {
+                    "externalId": ext_id,
+                    "title": label,
+                    "detailUrl": str(row.get("detailUrl") or ""),
+                }
+                try:
+                    detail_res = await self._execute_source(
+                        source_id,
+                        {
+                            "action": "detail",
+                            "category": "latest",
+                            "keyword": "",
+                            "page": 1,
+                            "externalId": ext_id,
+                            "detailUrl": str(row.get("detailUrl") or ""),
+                            "listItem": item,
+                            "context": context,
+                        },
+                        context,
+                    )
+                    detail_items = detail_res.get("items") or []
+                    if detail_items:
+                        merged = dict(item)
+                        for key, value in detail_items[0].items():
+                            if isinstance(value, str) and not value.strip():
+                                continue
+                            if isinstance(value, (list, dict)) and not value:
+                                continue
+                            merged[key] = value
+                        item = merged
+                    valid_magnets = [
+                        m
+                        for m in (item.get("magnets") or [])
+                        if str(m.get("uri") or "").strip().startswith("magnet:")
+                    ]
+                    if not valid_magnets:
+                        failed += 1
+                        msg = "仍未解析到磁力链接"
+                        add_log(f"{tag} {label}：{msg}")
+                        self._record_scrape_failure(source_id, item, msg)
+                        continue
+                    await self.save_scraped_item(source_id, item)
+                    saved += 1
+                    resolved += 1
+                    self._resolve_scrape_failure(source_id, ext_id)
+                    add_log(f"{tag} {label}：重试成功，已入库")
+                except Exception as exc:
+                    failed += 1
+                    add_log(f"{tag} {label}：重试失败 - {exc}")
+                    self._record_scrape_failure(source_id, item, f"重试失败：{exc}")
+                finally:
+                    self._update_progress(savedCount=saved, failedCount=failed)
+        finally:
+            self._scraping = False
+
+        message = f"失败重试结束：成功 {saved} 条"
+        if failed:
+            message += f"，仍失败 {failed} 条"
+        if resolved:
+            message += f"，移出队列 {resolved} 条"
+        self._update_progress(
+            running=False,
+            status="ok",
+            finishedAt=utc_now_iso(),
+            message=message,
+        )
+        result = {
+            "sourceId": source_id,
+            "attempted": len(failures),
+            "savedCount": saved,
+            "failedCount": failed,
+            "resolvedCount": resolved,
+            "message": message,
+            "logs": logs,
+        }
+        # 同样写入采集日志，方便在前端日志列表里看到补偿记录
+        self._record_scrape_log(
+            source_id,
+            started_at,
+            status="ok" if failed == 0 else "error",
+            result={
+                "listItemCount": len(failures),
+                "savedCount": saved,
+                "detailFailedCount": failed,
+                "message": f"[失败重试] {message}",
+                "logs": logs,
+            },
+        )
+        return result
 
     async def _execute_source(
         self,
@@ -1108,6 +1431,7 @@ class MovieService:
         else:
             selected_pages = pages if pages is not None else default_pages
             total_pages = max(1, min(int(selected_pages), 20))
+        self._update_progress(totalPages=total_pages, message=f"准备采集 {total_pages} 页")
 
         effective_skip = (
             bool(raw_cfg.get("skipExisting", True))
@@ -1121,7 +1445,9 @@ class MovieService:
         no_magnet_skipped = 0
         detail_failures = 0
         detail_ok = 0
+        detail_retried = 0
         list_item_count = 0
+        processed_items = 0
         errors: list[str] = []
         logs: list[str] = []
         # 详情页对并发非常敏感，串行 + 轻微间隔可避免 429/重定向风暴
@@ -1133,11 +1459,23 @@ class MovieService:
             if len(logs) < 200:
                 logs.append(line)
 
-        async def _process_item(item: dict[str, Any]) -> None:
-            nonlocal skipped_count, tombstone_skipped
-            nonlocal detail_failures, no_magnet_skipped, detail_ok
+        async def _process_item(
+            item: dict[str, Any], page_no: int, index: int, page_total: int
+        ) -> None:
+            nonlocal skipped_count, tombstone_skipped, detail_retried
+            nonlocal detail_failures, no_magnet_skipped, detail_ok, processed_items
             async with sem:
                 label = str(item.get("title") or item.get("code") or item.get("externalId") or "未知影片")
+                # 每条日志带页码与条内进度，便于判断采集跑到哪一页、卡在哪一条
+                tag = f"第 {page_no}/{total_pages} 页 [{index}/{page_total}]"
+                processed_items += 1
+                self._update_progress(
+                    page=page_no,
+                    totalItems=page_total,
+                    processed=processed_items,
+                    currentTitle=label,
+                    message=f"第 {page_no}/{total_pages} 页 [{index}/{page_total}] 处理中",
+                )
                 try:
                     ext_id = str(item.get("externalId") or "").strip()
                     # 墓碑优先：被手动删除过的条目直接跳过，不再补抓详情
@@ -1145,7 +1483,7 @@ class MovieService:
                         source_id, ext_id
                     ):
                         tombstone_skipped += 1
-                        add_log(f"{label}：已删除过（墓碑），跳过")
+                        add_log(f"{tag} {label}：已删除过（墓碑），跳过")
                         return
                     if (
                         effective_skip
@@ -1154,7 +1492,7 @@ class MovieService:
                         and self._is_existing_complete(source_id, ext_id)
                     ):
                         skipped_count += 1
-                        add_log(f"{label}：已入库，跳过")
+                        add_log(f"{tag} {label}：已入库，跳过")
                         return
 
                     if (
@@ -1163,38 +1501,57 @@ class MovieService:
                         and ext_id
                         and (not item.get("magnets") or not item.get("actors"))
                     ):
-                        try:
-                            await asyncio.sleep(0.3)
-                            detail_res = await self._execute_source(
-                                source_id,
-                                {
-                                    "action": "detail",
-                                    "category": category,
-                                    "keyword": keyword,
-                                    "page": 1,
-                                    "externalId": ext_id,
-                                    "detailUrl": str(item.get("detailUrl") or ""),
-                                    "listItem": item,
-                                    "context": context,
-                                },
-                                context,
-                            )
-                            detail_items = detail_res.get("items") or []
-                            if detail_items:
-                                # 详情字段为空时不覆盖列表页已有值（尤其是封面）
-                                merged = dict(item)
-                                for key, value in detail_items[0].items():
-                                    if isinstance(value, str) and not value.strip():
-                                        continue
-                                    if isinstance(value, (list, dict)) and not value:
-                                        continue
-                                    merged[key] = value
-                                item = merged
-                                detail_ok += 1
-                        except Exception as detail_exc:
+                        last_exc: Exception | None = None
+                        for attempt in range(DETAIL_RETRY_TIMES + 1):
+                            try:
+                                # 重试间隔递增，避免把站点打出 429
+                                await asyncio.sleep(0.3 * (attempt + 1))
+                                detail_res = await self._execute_source(
+                                    source_id,
+                                    {
+                                        "action": "detail",
+                                        "category": category,
+                                        "keyword": keyword,
+                                        "page": 1,
+                                        "externalId": ext_id,
+                                        "detailUrl": str(item.get("detailUrl") or ""),
+                                        "listItem": item,
+                                        "context": context,
+                                    },
+                                    context,
+                                )
+                                detail_items = detail_res.get("items") or []
+                                if detail_items:
+                                    # 详情字段为空时不覆盖列表页已有值（尤其是封面）
+                                    merged = dict(item)
+                                    for key, value in detail_items[0].items():
+                                        if isinstance(value, str) and not value.strip():
+                                            continue
+                                        if isinstance(value, (list, dict)) and not value:
+                                            continue
+                                        merged[key] = value
+                                    item = merged
+                                    detail_ok += 1
+                                last_exc = None
+                                if attempt:
+                                    detail_retried += 1
+                                    add_log(f"{tag} {label}：详情第 {attempt} 次重试成功")
+                                break
+                            except Exception as detail_exc:
+                                last_exc = detail_exc
+                                if attempt < DETAIL_RETRY_TIMES:
+                                    add_log(
+                                        f"{tag} {label}：详情抓取失败（{detail_exc}），"
+                                        f"准备第 {attempt + 1} 次重试"
+                                    )
+                        if last_exc is not None:
                             detail_failures += 1
-                            logger.warning("详情补抓失败 %s/%s: %s", source_id, ext_id, detail_exc)
-                            add_log(f"{label}：详情抓取失败 - {detail_exc}")
+                            logger.warning("详情补抓失败 %s/%s: %s", source_id, ext_id, last_exc)
+                            add_log(
+                                f"{tag} {label}：详情重试 {DETAIL_RETRY_TIMES} 次仍失败 - {last_exc}"
+                            )
+                            # 记进失败队列，之后可以只重试失败条目，不用整源重跑
+                            self._record_scrape_failure(source_id, item, f"详情抓取失败：{last_exc}")
                             return
 
                     # 仅在采集入库场景强制“有磁力才入库”，避免本地库出现无法下载的空条目
@@ -1206,18 +1563,34 @@ class MovieService:
                         ]
                         if not valid_magnets:
                             no_magnet_skipped += 1
-                            add_log(f"{label}：未解析到磁力链接，未入库（检查磁力规则或接口参数）")
+                            add_log(f"{tag} {label}：未解析到磁力链接，未入库（检查磁力规则或接口参数）")
                             return
 
                     movie_id = await self.save_scraped_item(source_id, item)
                     saved_ids.append(movie_id)
-                    add_log(f"{label}：已入库")
+                    self._resolve_scrape_failure(source_id, ext_id)
+                    add_log(f"{tag} {label}：已入库")
                 except Exception as exc:
                     errors.append(str(exc))
-                    add_log(f"{label}：入库失败 - {exc}")
+                    add_log(f"{tag} {label}：入库失败 - {exc}")
+                    self._record_scrape_failure(source_id, item, f"入库失败：{exc}")
+                finally:
+                    self._update_progress(
+                        savedCount=len(saved_ids),
+                        skippedCount=skipped_count,
+                        failedCount=detail_failures,
+                    )
 
         for cur_page in range(page, page + total_pages):
             last_page = cur_page
+            add_log(f"第 {cur_page}/{total_pages} 页：开始抓取")
+            self._update_progress(
+                page=cur_page,
+                totalPages=total_pages,
+                totalItems=0,
+                currentTitle="",
+                message=f"第 {cur_page}/{total_pages} 页：抓取列表页中",
+            )
             payload = {
                 "action": action,
                 "category": category,
@@ -1226,20 +1599,40 @@ class MovieService:
                 "externalId": external_id,
                 "context": context,
             }
-            try:
-                res = await self._execute_source(source_id, payload, context)
-            except Exception as exc:  # noqa: BLE001 - 单页失败不丢弃其余页面
-                errors.append(str(exc))
-                add_log(f"第 {cur_page} 页抓取失败 - {exc}")
+            res: dict[str, Any] | None = None
+            for attempt in range(PAGE_RETRY_TIMES + 1):
+                try:
+                    res = await self._execute_source(source_id, payload, context)
+                    break
+                except Exception as exc:  # noqa: BLE001 - 单页失败先重试，仍失败才结束
+                    if attempt < PAGE_RETRY_TIMES:
+                        add_log(
+                            f"第 {cur_page}/{total_pages} 页抓取失败（{exc}），"
+                            f"{int(PAGE_RETRY_DELAY)} 秒后重试"
+                        )
+                        await asyncio.sleep(PAGE_RETRY_DELAY)
+                        continue
+                    errors.append(str(exc))
+                    add_log(f"第 {cur_page}/{total_pages} 页重试后仍失败 - {exc}")
+            if res is None:
                 break
             items = list(res.get("items") or [])
             list_item_count += len(items)
             last_has_more = bool(res.get("hasMore", False))
+            self._update_progress(
+                totalItems=len(items),
+                message=f"第 {cur_page}/{total_pages} 页解析到 {len(items)} 条",
+            )
             if items:
-                add_log(f"第 {cur_page} 页解析到 {len(items)} 条")
-                await asyncio.gather(*(_process_item(it) for it in items))
+                add_log(f"第 {cur_page}/{total_pages} 页解析到 {len(items)} 条，开始逐条处理")
+                await asyncio.gather(
+                    *(
+                        _process_item(it, cur_page, idx, len(items))
+                        for idx, it in enumerate(items, 1)
+                    )
+                )
             else:
-                add_log(f"第 {cur_page} 页未解析到条目（检查列表地址与条目选择器）")
+                add_log(f"第 {cur_page}/{total_pages} 页未解析到条目（检查列表地址与条目选择器）")
             if not last_has_more:
                 break
 
@@ -1255,6 +1648,8 @@ class MovieService:
             summary.append(f"无磁力未入库 {no_magnet_skipped} 条")
         if detail_failures:
             summary.append(f"详情抓取失败 {detail_failures} 条")
+        if detail_retried:
+            summary.append(f"详情重试后成功 {detail_retried} 条")
         if errors:
             summary.append(f"异常 {len(errors)} 次")
         if list_item_count == 0:
@@ -1273,6 +1668,7 @@ class MovieService:
             "tombstoneSkipped": tombstone_skipped,
             "noMagnetSkipped": no_magnet_skipped,
             "detailFailedCount": detail_failures,
+            "detailRetriedCount": detail_retried,
             "savedMovieIds": saved_ids,
             "message": message,
             "logs": logs,

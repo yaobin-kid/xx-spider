@@ -1,5 +1,6 @@
 import type {
   CustomDefinition,
+  CustomLintResult,
   CustomScrapeLog,
   CustomSource,
   CustomTestResult,
@@ -12,6 +13,9 @@ import type {
   NetworkSettings,
   NetworkTestResult,
   PluginItem,
+  ScrapeFailuresResponse,
+  ScrapeProgress,
+  ScrapeRetryResult,
   UserInfo,
 } from "./types";
 
@@ -284,11 +288,42 @@ export function clearCustomSourceMovies(
 
 export function listCustomScrapeLogs(
   sourceId: string,
-  limit = 10,
+  limit = 50,
 ): Promise<{ items: CustomScrapeLog[] }> {
   return request<{ items: CustomScrapeLog[] }>(
     `/api/custom-sources/${sourceId}/logs?limit=${limit}`,
   );
+}
+
+/** 采集实时进度：采集执行期间轮询，展示“第几页 / 第几条”。 */
+export function getScrapeProgress(): Promise<ScrapeProgress> {
+  return request<ScrapeProgress>("/api/scrape/progress");
+}
+
+/** 失败条目队列：详情补抓或入库失败的条目。 */
+export function listScrapeFailures(
+  sourceId: string,
+  includeResolved = false,
+): Promise<ScrapeFailuresResponse> {
+  return request<ScrapeFailuresResponse>(
+    `/api/custom-sources/${sourceId}/failures?includeResolved=${includeResolved}`,
+  );
+}
+
+/** 只重试失败队列里的条目，不用整源重跑。 */
+export function retryScrapeFailures(sourceId: string): Promise<ScrapeRetryResult> {
+  return request<ScrapeRetryResult>(
+    `/api/custom-sources/${sourceId}/failures/retry`,
+    { method: "POST" },
+  );
+}
+
+/** 规则自检：保存/测试前先跑一遍静态检查。 */
+export function lintCustomSource(definition: CustomDefinition): Promise<CustomLintResult> {
+  return request<CustomLintResult>("/api/custom-sources/lint", {
+    method: "POST",
+    body: JSON.stringify({ definition }),
+  });
 }
 
 export function fetchCustomHtml(

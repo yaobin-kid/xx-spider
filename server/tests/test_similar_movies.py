@@ -210,8 +210,8 @@ def test_similar_movies_empty_and_not_found(test_client: TestClient) -> None:
     assert missing.status_code == 404
 
 
-def test_custom_scrape_logs_keep_latest_ten(test_client: TestClient) -> None:
-    """采集日志：记录解析/入库/跳过/墓碑跳过，每个源只保留最近 10 条。"""
+def test_custom_scrape_logs_keep_latest_fifty(test_client: TestClient) -> None:
+    """采集日志：记录解析/入库/跳过/墓碑跳过，每个源只保留最近 50 条。"""
     headers = _login(test_client)
     created = test_client.post(
         "/api/custom-sources",
@@ -222,7 +222,7 @@ def test_custom_scrape_logs_keep_latest_ten(test_client: TestClient) -> None:
     source_id = created.json()["id"]
 
     movies = test_client.app.state.container.movies
-    for i in range(12):
+    for i in range(52):
         movies._record_scrape_log(
             source_id,
             "2026-12-12T00:00:00+00:00",
@@ -239,12 +239,12 @@ def test_custom_scrape_logs_keep_latest_ten(test_client: TestClient) -> None:
             },
         )
 
-    resp = test_client.get(f"/api/custom-sources/{source_id}/logs?limit=10", headers=headers)
+    resp = test_client.get(f"/api/custom-sources/{source_id}/logs?limit=50", headers=headers)
     assert resp.status_code == 200, resp.text
     items = resp.json()["items"]
-    # 只保留最近 10 条，且最新一条在最前面
-    assert len(items) == 10
-    assert items[0]["savedCount"] == 11
+    # 只保留最近 50 条，且最新一条在最前面
+    assert len(items) == 50
+    assert items[0]["savedCount"] == 51
     assert items[-1]["savedCount"] == 2
     assert items[0]["tombstoneSkipped"] == 3
     assert items[0]["listItemCount"] == 10

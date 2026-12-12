@@ -34,6 +34,7 @@ from bs4 import BeautifulSoup
 
 from ..db import Database, utc_now_iso
 from ..models import (
+    CustomLintItem,
     CustomNetworkConfig,
     CustomSourceDefinition,
     CustomSourcePayload,
@@ -115,6 +116,22 @@ FIELD_ALIASES = {
 }
 
 LIST_REQUIRED_FIELDS = ("detailUrl", "title")
+
+# URL 里的页码查询参数（?page=1 / &p=2），模板没写 {page} 时按它替换页码
+PAGE_QUERY_RE = re.compile(r"([?&](?:page|p)=)(\d+)", re.IGNORECASE)
+
+
+def apply_page_to_url(url: str, page: int) -> str:
+    """把页码写进列表地址。
+
+    优先替换模板里的 ``{page}`` 占位符；没有占位符时，退化为替换 URL 上已有的
+    ``?page=1`` / ``&page=2`` 参数值，这样用户直接填第一页地址也能正确翻页。
+    """
+    if "{page}" in url:
+        return url.replace("{page}", str(page))
+    if PAGE_QUERY_RE.search(url):
+        return PAGE_QUERY_RE.sub(lambda m: f"{m.group(1)}{page}", url, count=1)
+    return url
 
 
 def parse_size_bytes(text: str) -> int:
@@ -762,11 +779,11 @@ class CustomScraperService:
         cfg = definition.list
         if url_override.strip():
             template = url_override.strip()
-            return template.replace("{page}", str(page)).replace("{keyword}", keyword)
+            return apply_page_to_url(template, page).replace("{keyword}", keyword)
         if keyword and getattr(cfg, "searchUrlTemplate", ""):
             template = cfg.searchUrlTemplate
             return (
-                template.replace("{page}", str(page))
+                apply_page_to_url(template, page)
                 .replace("{keyword}", keyword)
                 .replace("{baseUrl}", definition.baseUrl)
             )
@@ -776,7 +793,7 @@ class CustomScraperService:
         if not template:
             return ""
         return (
-            template.replace("{page}", str(page))
+            apply_page_to_url(template, page)
             .replace("{keyword}", keyword)
             .replace("{baseUrl}", definition.baseUrl)
         )
@@ -802,6 +819,100 @@ class CustomScraperService:
         if not base:
             return ext
         return urljoin(base.rstrip("/") + "/", ext.lstrip("/"))
+
+    # ------------------------------------------------------------------
+    # 规则自检
+    # ------------------------------------------------------------------
+    def lint_definition(self, definition: CustomSourceDefinition) -> list[CustomLintItem]:
+        """静态检查采集规则，返回可直接照着改的提示。
+
+        这里只做“看配置就能发现”的问题：选择器为空、分页参数缺失、
+        详情模板没有占位符、磁力规则一条都没有等。命中 0 条这类需要
+        实际请求才能发现的问题由测试按钮覆盖。
+        """
+        issues: list[CustomLintItem] = []
+
+        def add(level: str, field: str, message: str) -> None:
+            issues.append(CustomLintItem(level=level, field=field, message=message))
+
+        base_url = definition.baseUrl.strip()
+        if not base_url:
+            add("warning", "baseUrl", "基础地址为空：相对链接无法拼成完整 URL，建议填上站点域名。")
+
+        cfg = definition.list
+        if not cfg.itemSelector.strip():
+            add("error", "list.itemSelector", "列表条目选择器为空：解析不到任何条目，请填写影片卡片的 CSS 选择器。")
+        elif not cfg.fields:
+            add("warning", "list.fields", "列表字段规则为空：至少需要标题和详情链接，否则条目没有任何有效信息。")
+        else:
+            if not any(
+                rule.attr == "href" or rule.url for rule in cfg.fields.values()
+            ):
+                add(
+                    "warning",
+                    "list.fields.detailUrl",
+                    "列表规则里没有取 href 的字段：详情页地址可能拼不出来，建议加一条取详情链接的规则。",
+                )
+
+        templates = [
+            ("list.firstPageUrl", cfg.firstPageUrl.strip()),
+            ("list.urlTemplate", cfg.urlTemplate.strip()),
+            ("list.searchUrlTemplate", cfg.searchUrlTemplate.strip()),
+        ]
+        if not any(tpl for _, tpl in templates):
+            add("error", "list.urlTemplate", "列表地址为空：至少填写第一页地址或带 {page} 的地址模板。")
+        if cfg.maxPages > 1:
+            has_page_placeholder = any("{page}" in tpl for _, tpl in templates if tpl)
+            has_page_query = any(
+                re.search(r"[?&](page|p)=\d*", tpl) for _, tpl in templates if tpl
+            )
+            if not has_page_placeholder and not has_page_query:
+                add(
+                    "warning",
+                    "list.urlTemplate",
+                    "最大页数大于 1，但地址里既没有 {page} 占位符也没有 page 参数："
+                    "每页会抓到同一份内容，建议改成 https://站点/列表?page={page}。",
+                )
+
+        detail = definition.detail
+        if not detail.enabled:
+            add("warning", "detail.enabled", "详情页采集已关闭：只能用列表页字段入库，磁力和演员等详情字段会缺失。")
+        else:
+            if not detail.urlTemplate.strip():
+                add(
+                    "warning",
+                    "detail.urlTemplate",
+                    "详情地址模板为空：需要用列表里取到的完整详情链接，否则相对链接无法拼接。",
+                )
+            elif not any(
+                token in detail.urlTemplate
+                for token in ("{externalId}", "{id}", "{code}")
+            ):
+                add(
+                    "warning",
+                    "detail.urlTemplate",
+                    "详情地址模板里没有 {externalId} / {id} / {code} 占位符：所有条目会请求同一个详情页。",
+                )
+            magnets = detail.magnets
+            has_magnet_rule = bool(
+                magnets.magnetSelector.strip()
+                or any(rule.selector.strip() for rule in magnets.rules)
+                or (magnets.mode == "json" and magnets.magnetPath.strip())
+            )
+            if not has_magnet_rule:
+                add(
+                    "error",
+                    "detail.magnets.magnetSelector",
+                    "磁力规则全为空：采集会全部因为“没有磁力”而被跳过，请至少配置一条磁力选择器。",
+                )
+            if magnets.mode in ("ajax-html", "json") and not magnets.request.urlTemplate.strip():
+                add(
+                    "error",
+                    "detail.magnets.request.urlTemplate",
+                    f"磁力模式是 {magnets.mode}，但磁力接口地址为空：无法请求到磁力数据。",
+                )
+
+        return issues
 
     # ------------------------------------------------------------------
     # Parsing

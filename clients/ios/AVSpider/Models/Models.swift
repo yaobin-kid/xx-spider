@@ -150,7 +150,7 @@ struct ScrapeRunResponse: Codable {
     let detailFailedCount: Int?
 }
 
-/// 自定义采集源的一次采集日志（后端每个源只保留最近 10 条）
+/// 自定义采集源的一次采集日志（后端每个源只保留最近 50 条）
 struct CustomScrapeLog: Codable, Identifiable {
     let id: Int
     let sourceId: String
@@ -170,6 +170,65 @@ struct CustomScrapeLog: Codable, Identifiable {
 
 struct CustomScrapeLogsResponse: Codable {
     let items: [CustomScrapeLog]
+}
+
+/// 采集实时进度：采集接口是阻塞调用，客户端靠轮询这个快照展示进度。
+struct ScrapeProgress: Codable {
+    let running: Bool
+    let sourceId: String
+    let status: String
+    let page: Int
+    let totalPages: Int
+    let processed: Int
+    let totalItems: Int
+    let savedCount: Int
+    let skippedCount: Int
+    let failedCount: Int
+    let currentTitle: String
+    let message: String
+    let startedAt: String
+    let finishedAt: String
+}
+
+/// 采集失败条目：详情补抓或入库失败时记录，可单独重试。
+struct ScrapeFailure: Codable, Identifiable {
+    let sourceId: String
+    let externalId: String
+    let title: String
+    let detailUrl: String
+    let error: String
+    let attempts: Int
+    let firstFailedAt: String
+    let lastAttemptAt: String
+    let resolved: Bool
+
+    var id: String { "\(sourceId)-\(externalId)" }
+}
+
+struct ScrapeFailuresResponse: Codable {
+    let items: [ScrapeFailure]
+    let unresolvedCount: Int
+}
+
+struct ScrapeRetryResult: Codable {
+    let sourceId: String
+    let attempted: Int
+    let savedCount: Int
+    let failedCount: Int
+    let resolvedCount: Int
+    let message: String
+    let logs: [String]
+}
+
+/// 采集源（设置页的采集源管理只需这几个字段，definition 交给网页端维护）
+struct CustomSourceItem: Codable, Identifiable {
+    let id: String
+    let name: String
+    let enabled: Bool
+}
+
+struct CustomSourcesResponse: Codable {
+    let items: [CustomSourceItem]
 }
 
 struct DownloadPurgeResponse: Codable {
