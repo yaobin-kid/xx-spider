@@ -618,7 +618,9 @@ class MovieService:
             ).fetchone()
         return bool(row)
 
-    def _is_existing_complete(self, source_id: str, external_id: str) -> bool:
+    def _is_existing_complete(self, source_id: str, external_id: str, code: str = "") -> bool:
+        """是否已入库：同源外部 ID 或任意源同番号命中即视为已存在（番号最准确）。"""
+        norm_code = self.normalize_code(code)
         with self.db.session() as conn:
             row = conn.execute(
                 """
@@ -630,10 +632,29 @@ class MovieService:
                 """,
                 (source_id, external_id),
             ).fetchone()
-            return bool(row and int(row["mag_cnt"]) > 0)
+            if row and int(row["mag_cnt"]) > 0:
+                return True
+            if norm_code:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM movies
+                    WHERE REPLACE(REPLACE(REPLACE(UPPER(code), '-', ''), ' ', ''), '_', '') = ?
+                    LIMIT 1
+                    """,
+                    (norm_code,),
+                ).fetchone()
+                if row:
+                    return True
+        return False
 
-    async def save_scraped_item(self, source_id: str, item: dict[str, Any]) -> int:
-        """Persist or incrementally update a single movie item and its local assets."""
+    async def save_scraped_item(
+        self, source_id: str, item: dict[str, Any], allow_code_duplicate: bool = False
+    ) -> int:
+        """Persist or incrementally update a single movie item and its local assets.
+
+        ``allow_code_duplicate`` 仅供手工导入（/api/movies/ingest）使用：采集入库时
+        同番号跨源必须跳过，手工导入则允许写入同番号数据（相似影片等场景需要）。
+        """
         external_id = str(item.get("externalId") or "").strip()
         title = str(item.get("title") or "").strip()
         if not external_id or not title:
@@ -673,6 +694,21 @@ class MovieService:
                 "SELECT * FROM movies WHERE source_id = ? AND external_id = ?",
                 (source_id, external_id),
             ).fetchone()
+
+            # 入库前在同一个事务里再按番号查一次重：并行采集时避免两个源同时写入同一番号
+            if not existing and not allow_code_duplicate:
+                norm_code = self.normalize_code(code)
+                if norm_code:
+                    conflict = conn.execute(
+                        """
+                        SELECT id FROM movies
+                        WHERE REPLACE(REPLACE(REPLACE(UPPER(code), '-', ''), ' ', ''), '_', '') = ?
+                        LIMIT 1
+                        """,
+                        (norm_code,),
+                    ).fetchone()
+                    if conflict:
+                        return 0
 
             if existing:
                 movie_id = int(existing["id"])
@@ -1870,7 +1906,12 @@ class MovieService:
                         add_log(f"{tag} {label}：{msg}")
                         self._record_scrape_failure(source_id, item, msg)
                         continue
-                    await self.save_scraped_item(source_id, item)
+                    movie_id = await self.save_scraped_item(source_id, item)
+                    if movie_id == 0:
+                        resolved += 1
+                        self._resolve_scrape_failure(source_id, ext_id)
+                        add_log(f"{tag} {label}：已入库（同番号），移出失败队列")
+                        continue
                     saved += 1
                     resolved += 1
                     self._resolve_scrape_failure(source_id, ext_id)
@@ -2047,10 +2088,10 @@ class MovieService:
                         effective_skip
                         and action == "list"
                         and ext_id
-                        and self._is_existing_complete(source_id, ext_id)
+                        and self._is_existing_complete(source_id, ext_id, str(item.get("code") or ""))
                     ):
                         skipped_count += 1
-                        add_log(f"{tag} {label}：已入库，跳过")
+                        add_log(f"{tag} {label}：已入库（同番号或外部 ID），跳过")
                         return
 
                     if (
@@ -2112,6 +2153,28 @@ class MovieService:
                             self._record_scrape_failure(source_id, item, f"详情抓取失败：{last_exc}")
                             return
 
+                    # 详情页解析出的番号通常比列表页更准确：入库前再按番号查一次重/墓碑
+                    detail_code = str(item.get("code") or "")
+                    if (
+                        action == "list"
+                        and ext_id
+                        and detail_code
+                        and self._is_tombstoned(source_id, ext_id, detail_code)
+                    ):
+                        tombstone_skipped += 1
+                        add_log(f"{tag} {label}：已删除过（墓碑，番号 {detail_code}），跳过")
+                        return
+                    if (
+                        effective_skip
+                        and action == "list"
+                        and ext_id
+                        and detail_code
+                        and self._is_existing_complete(source_id, ext_id, detail_code)
+                    ):
+                        skipped_count += 1
+                        add_log(f"{tag} {label}：已入库（同番号 {detail_code}），跳过")
+                        return
+
                     # 仅在采集入库场景强制“有磁力才入库”，避免本地库出现无法下载的空条目
                     if action == "list":
                         valid_magnets = [
@@ -2125,6 +2188,12 @@ class MovieService:
                             return
 
                     movie_id = await self.save_scraped_item(source_id, item)
+                    if movie_id == 0:
+                        # 并行采集时另一来源刚写入了同番号影片
+                        skipped_count += 1
+                        self._resolve_scrape_failure(source_id, ext_id)
+                        add_log(f"{tag} {label}：已入库（同番号），跳过")
+                        return
                     saved_ids.append(movie_id)
                     self._resolve_scrape_failure(source_id, ext_id)
                     add_log(f"{tag} {label}：已入库")
@@ -2255,7 +2324,7 @@ class MovieService:
             "tags": req.tags,
             "magnets": [m.model_dump() for m in req.magnets],
         }
-        return await self.save_scraped_item(req.sourceId, item)
+        return await self.save_scraped_item(req.sourceId, item, allow_code_duplicate=True)
 
     def list_sources(self) -> list[dict[str, str]]:
         """Return enabled scraper/custom sources plus other historical DB sources.

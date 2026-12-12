@@ -1110,7 +1110,9 @@ def test_batch_scrape_groups_same_site_and_runs_parallel_groups(test_client: Tes
     assert body["sourceCount"] == 3
     assert body["groupCount"] == 2
     assert body["succeeded"] == 3
-    assert body["savedCount"] == 3
+    # 三个源采到同一番号，只允许入库 1 部（跨源按番号去重）
+    assert body["savedCount"] == 1
+    assert test_client.get("/api/movies", headers=headers).json()["total"] == 1
     assert {item["group"] for item in body["items"]} == {"mock.local", "other.local"}
     assert [item["group"] for item in body["items"]].count("mock.local") == 2
 
@@ -1119,7 +1121,6 @@ def test_batch_scrape_groups_same_site_and_runs_parallel_groups(test_client: Tes
     assert progress["sourceId"] == same_a
     assert progress["running"] is False
     assert progress["status"] == "ok"
-    assert progress["savedCount"] == 1
 
     aggregate = test_client.get("/api/scrape/progress", headers=headers).json()
     assert aggregate["finishedCount"] == 3
@@ -1452,3 +1453,46 @@ def test_tombstone_stores_and_matches_code(test_client: TestClient) -> None:
     # 番号不同、外部 ID 也不同 → 不在墓碑里
     assert movies._is_tombstoned(source_id, "another-external-id", "BBB-999") is False
     assert movies._is_tombstoned(source_id, "another-external-id") is False
+
+
+def test_existing_library_skips_same_code_across_sources(test_client: TestClient) -> None:
+    """不同采集源采到同一番号时，要按番号识别为已存在并跳过，不能重复入库。"""
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    source_ids: list[str] = []
+    for name in ("番号去重源A", "番号去重源B"):
+        created = test_client.post(
+            "/api/custom-sources",
+            json={"name": name, "enabled": True, "definition": DEFINITION},
+            headers=headers,
+        )
+        assert created.status_code == 201, created.text
+        source_ids.append(created.json()["id"])
+
+    payload = {
+        "action": "list",
+        "page": 1,
+        "pages": 1,
+        "skipExisting": True,
+        "fetchDetails": True,
+    }
+
+    first = test_client.post(
+        "/api/scrape/run", json={**payload, "sourceId": source_ids[0]}, headers=headers
+    )
+    assert first.status_code == 200
+    assert first.json()["savedCount"] == 1
+
+    # 第二个源是不同 sourceId（外部 ID 不会撞），但番号相同 → 必须跳过
+    second = test_client.post(
+        "/api/scrape/run", json={**payload, "sourceId": source_ids[1]}, headers=headers
+    )
+    assert second.status_code == 200
+    body = second.json()
+    assert body["savedCount"] == 0
+    assert body["skippedCount"] == 1
+    assert body["noMagnetSkipped"] == 1
+    assert any("同番号" in line for line in body["logs"])
+
+    assert test_client.get("/api/movies", headers=headers).json()["total"] == 1
