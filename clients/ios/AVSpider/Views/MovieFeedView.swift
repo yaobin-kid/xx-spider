@@ -578,7 +578,7 @@ struct MovieFeedView: View {
             }
 
             filterRow("来源") {
-                filterChip(title: "全部源", active: selectedSource == nil) {
+                filterChip(title: "全部", active: selectedSource == nil) {
                     selectedSource = nil
                 }
                 ForEach(sources) { src in

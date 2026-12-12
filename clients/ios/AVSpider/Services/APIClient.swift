@@ -213,7 +213,7 @@ final class APIClient: ObservableObject {
         return detail
     }
 
-    /// 跨采集源找相似影片：同番号优先，其次标题相似。
+    /// 相关推荐：按番号、标题、演员、标签多维度匹配。
     func fetchSimilarMovies(
         movieId: Int,
         limit: Int = 12,

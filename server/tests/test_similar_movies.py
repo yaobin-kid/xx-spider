@@ -130,6 +130,65 @@ def test_similar_movies_prefer_same_code_then_title(test_client: TestClient) -> 
     assert "hasMagnet" in title_item and "coverUrl" in title_item
 
 
+def test_similar_movies_match_by_actors_and_tags(test_client: TestClient) -> None:
+    """番号和标题都不相似时，仍应通过演员 / 标签召回并标注对应匹配类型。"""
+    headers = _login(test_client)
+
+    base_id = _ingest(
+        test_client,
+        headers,
+        {
+            "sourceId": "platform_a",
+            "externalId": "ma1",
+            "title": "都市物語 第一章",
+            "code": "AAA-001",
+            "studio": "星光映像",
+            "actors": ["林夏希", "佐藤美咲"],
+            "tags": ["制服", "高清"],
+            "detailUrl": "https://a.example/detail/ma1",
+        },
+    )
+    actor_id = _ingest(
+        test_client,
+        headers,
+        {
+            "sourceId": "platform_b",
+            "externalId": "mb1",
+            "title": "完全无关的另一部作品",
+            "code": "BBB-002",
+            "actors": ["林夏希", "佐藤美咲"],
+            "tags": ["剧情"],
+            "detailUrl": "https://b.example/detail/mb1",
+        },
+    )
+    tag_id = _ingest(
+        test_client,
+        headers,
+        {
+            "sourceId": "platform_c",
+            "externalId": "mc1",
+            "title": "又一个不相干的标题",
+            "code": "CCC-003",
+            "tags": ["制服", "剧情"],
+            "detailUrl": "https://c.example/detail/mc1",
+        },
+    )
+
+    resp = test_client.get(f"/api/movies/{base_id}/similar?limit=10", headers=headers)
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    ids = [item["id"] for item in items]
+
+    assert ids[0] == actor_id, items
+    actor_item = items[0]
+    assert actor_item["matchType"] == "actor"
+    assert 0.34 <= actor_item["similarity"] <= 1.0
+
+    tag_item = next(item for item in items if item["id"] == tag_id)
+    assert tag_item["matchType"] == "tag"
+    assert 0.25 <= tag_item["similarity"] <= 1.0
+
+
 def test_similar_movies_empty_and_not_found(test_client: TestClient) -> None:
     headers = _login(test_client)
     lonely_id = _ingest(

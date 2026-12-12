@@ -67,6 +67,9 @@ def normalize_code(value: str) -> str:
 _TITLE_STRIP_RE = re.compile(r"[\s\-_—–·,，.。:：;；!！?？'\"“”‘’()（）\[\]【】<>《》/\\|+*~]+")
 # 标题相似度阈值：低于它不算相似，避免“同系列不同作品”全被召回
 SIMILAR_TITLE_THRESHOLD = 0.62
+# 演员 / 标签重合度阈值：标签天然更泛，阈值放低一些
+SIMILAR_ACTOR_THRESHOLD = 0.34
+SIMILAR_TAG_THRESHOLD = 0.25
 
 
 def normalize_title(value: str) -> str:
@@ -91,6 +94,24 @@ def title_similarity(left: str, right: str) -> float:
     grams_a, grams_b = _title_bigrams(a), _title_bigrams(b)
     overlap = len(grams_a & grams_b) / max(1, len(grams_a | grams_b))
     return 0.6 * seq + 0.4 * overlap
+
+
+def _json_set(value: Any) -> set[str]:
+    """把数据库里的 JSON 数组字段（演员、标签）转成去空的字符串集合。"""
+    try:
+        parsed = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return set()
+    if not isinstance(parsed, list):
+        return set()
+    return {str(item).strip() for item in parsed if str(item).strip()}
+
+
+def _overlap_ratio(left: set[str], right: set[str]) -> float:
+    """集合重合度（Jaccard），用于演员 / 标签的相似程度。"""
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
 
 
 def extract_info_hash(magnet_uri: str) -> str:
@@ -305,64 +326,90 @@ class MovieService:
         )
 
     def list_similar(self, movie_id: int, *, limit: int = 12) -> SimilarMoviesResponse:
-        """跨采集源找相似影片：同番号优先，其次标题高度相似。
+        """跨采集源找相关推荐：按番号、标题、演员、标签多个维度综合打分。
 
         匹配在 Python 里完成（番号去分隔符、标题做 NFKC 归一 + 相似度），
         个人库数据量有限，这样比在 SQLite 里做正则替换更可靠。
+        每个候选取得分最高的维度作为“匹配原因”，其余维度只累计小幅加分。
         """
         limit = max(1, min(limit, 50))
         with self.db.session() as conn:
             base = conn.execute(
-                "SELECT id, source_id, external_id, code, title, studio, actors "
+                "SELECT id, source_id, external_id, code, title, studio, actors, tags "
                 "FROM movies WHERE id = ?",
                 (movie_id,),
             ).fetchone()
             if not base:
                 return SimilarMoviesResponse(items=[])
             rows = conn.execute(
-                "SELECT id, source_id, external_id, code, title, studio, actors "
+                "SELECT id, source_id, external_id, code, title, studio, actors, tags "
                 "FROM movies WHERE id <> ? ORDER BY updated_at DESC LIMIT 5000",
                 (movie_id,),
             ).fetchall()
 
         base_code = normalize_code(base["code"] or base["external_id"] or "")
-        base_actors = {str(a).strip() for a in json.loads(base["actors"] or "[]") if str(a).strip()}
+        base_actors = _json_set(base["actors"])
+        base_tags = _json_set(base["tags"])
+        base_studio = (base["studio"] or "").strip()
 
         scored: list[tuple[float, str, float, int]] = []
         for row in rows:
             candidate_code = normalize_code(row["code"] or row["external_id"] or "")
-            match_type = ""
-            similarity = 0.0
-            score = 0.0
+            # 主匹配维度：得分最高者胜出，similarity 取该维度的原始相似度
+            best_score = 0.0
+            best_type = ""
+            best_similarity = 0.0
+            # 次级维度只做小幅加分，避免把“勉强沾边”的片顶到前面
+            bonus = 0.0
+
             if base_code and candidate_code == base_code:
-                match_type, similarity = "code", 1.0
-                score = 1.0
+                best_score, best_type, best_similarity = 1.0, "code", 1.0
             elif (
                 base_code
                 and len(base_code) >= 4
                 and candidate_code
                 and (base_code in candidate_code or candidate_code in base_code)
             ):
-                match_type, similarity = "code", 0.8
-                score = 0.8
+                best_score, best_type, best_similarity = 0.8, "code", 0.8
+
             title_sim = title_similarity(base["title"] or "", row["title"] or "")
             if title_sim >= SIMILAR_TITLE_THRESHOLD:
-                if not match_type:
-                    match_type = "title"
-                similarity = max(similarity, title_sim)
-                # 标题匹配排在同番号之后，但明显高于边缘匹配
-                score = max(score, 0.45 + 0.45 * title_sim)
-            if not match_type:
-                continue
-            bonus = 0.0
-            if base["studio"] and base["studio"] == (row["studio"] or ""):
+                score = 0.45 + 0.45 * title_sim
+                if score > best_score:
+                    best_score, best_type, best_similarity = score, "title", title_sim
+                else:
+                    bonus += 0.02 * title_sim
+
+            actor_ratio = _overlap_ratio(base_actors, _json_set(row["actors"]))
+            if actor_ratio >= SIMILAR_ACTOR_THRESHOLD:
+                score = 0.42 + 0.4 * actor_ratio
+                if score > best_score:
+                    best_score, best_type, best_similarity = score, "actor", actor_ratio
+                else:
+                    bonus += 0.02 * actor_ratio
+
+            tag_ratio = _overlap_ratio(base_tags, _json_set(row["tags"]))
+            if tag_ratio >= SIMILAR_TAG_THRESHOLD:
+                score = 0.3 + 0.4 * tag_ratio
+                if score > best_score:
+                    best_score, best_type, best_similarity = score, "tag", tag_ratio
+                else:
+                    bonus += 0.01 * tag_ratio
+
+            # 同片商不作为独立召回维度（同厂牌作品太多、噪声大），只做加分
+            if base_studio and base_studio == (row["studio"] or "").strip():
                 bonus += 0.03
-            candidate_actors = {
-                str(a).strip() for a in json.loads(row["actors"] or "[]") if str(a).strip()
-            }
-            if base_actors and candidate_actors & base_actors:
-                bonus += 0.02
-            scored.append((score + bonus, match_type, similarity, int(row["id"])))
+
+            if not best_type:
+                continue
+            scored.append(
+                (
+                    min(1.2, best_score + bonus),
+                    best_type,
+                    best_similarity,
+                    int(row["id"]),
+                )
+            )
 
         scored.sort(key=lambda item: (-item[0], item[3]))
         picked = scored[:limit]

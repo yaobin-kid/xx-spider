@@ -517,7 +517,7 @@ struct MovieDetailView: View {
                     .padding(.top, 8)
             }
         }
-        .navigationTitle(detail?.code.isEmpty == false ? detail!.code : "影片详情")
+        .navigationTitle(detail?.title.isEmpty == false ? detail!.title : "影片详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -785,11 +785,11 @@ struct MovieDetailView: View {
         }
     }
 
-    /// 相似影片：同番号（同片不同源）优先，其次标题相似；每行 3 条，超出往下排列。
+    /// 相关推荐：按番号、标题、演员、标签多维度匹配；每行 3 条，超出往下排列。
     @ViewBuilder
     private var similarSection: some View {
         if !similar.isEmpty {
-            sectionBlock(title: "相似影片（\(similar.count)）") {
+            sectionBlock(title: "相关推荐（\(similar.count)）") {
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
                     alignment: .leading,
@@ -797,7 +797,7 @@ struct MovieDetailView: View {
                 ) {
                     ForEach(similar) { movie in
                         if let onOpenSimilar {
-                            // 由外部用“替换当前详情”的方式打开，避免相似影片层层嵌套
+                            // 由外部用“替换当前详情”的方式打开，避免相关推荐层层嵌套
                             Button {
                                 onOpenSimilar(movie.id)
                             } label: {
@@ -999,7 +999,7 @@ struct MovieDetailView: View {
     }
 }
 
-/// 相似影片小卡片：封面 + 番号 + 标题，左上角标注匹配方式。
+/// 相关推荐小卡片：封面 + 番号 + 标题，左上角标注匹配方式。
 private struct SimilarMovieCard: View {
     @EnvironmentObject var api: APIClient
     let movie: SimilarMovie
@@ -1007,11 +1007,21 @@ private struct SimilarMovieCard: View {
     @State private var image: UIImage?
 
     private var matchLabel: String {
-        movie.matchType == "code" ? "同番号" : "标题相似"
+        switch movie.matchType {
+        case "code": return "同番号"
+        case "actor": return "同演员"
+        case "tag": return "同标签"
+        default: return "标题相似"
+        }
     }
 
     private var matchColor: Color {
-        movie.matchType == "code" ? .blue : .orange
+        switch movie.matchType {
+        case "code": return .blue
+        case "actor": return .purple
+        case "tag": return .teal
+        default: return .orange
+        }
     }
 
     var body: some View {

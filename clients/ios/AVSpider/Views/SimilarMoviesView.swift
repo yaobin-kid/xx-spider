@@ -53,7 +53,6 @@ struct SimilarMoviesView: View {
                     .padding(.bottom, selecting ? 76 : 0)
                     .coordinateSpace(name: cardSpace)
                     .onPreferenceChange(CardFrameKey.self) { cardFrames = $0 }
-                    .simultaneousGesture(longPressDragGesture)
                     .simultaneousGesture(dragSelectGesture)
                 }
             }
@@ -158,23 +157,19 @@ struct SimilarMoviesView: View {
         )
     }
 
-    /// 普通模式：点卡片进详情，长按后直接拖动即可连续圈选；
-    /// 选择模式：点卡片切换选中，按住滑动可快速连续选中/取消。
-    @ViewBuilder
+    /// 不用 NavigationLink / Button：长按识别后点击事件会被吞掉，
+    /// 避免“长按进入选择模式后又把详情页打开”。点击与长按都显式处理。
     private func card(_ movie: MovieSummary) -> some View {
-        if selecting {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) { toggle(movie.id) }
-            } label: {
-                cardBody(movie)
+        cardBody(movie)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting {
+                    toggle(movie.id)
+                } else {
+                    path.append(movie.id)
+                }
             }
-            .buttonStyle(.plain)
-        } else {
-            NavigationLink(value: movie.id) {
-                cardBody(movie)
-            }
-            .buttonStyle(.plain)
-        }
+            .highPriorityGesture(longPressSelectGesture(movie))
     }
 
     private func cardBody(_ movie: MovieSummary) -> some View {
@@ -238,8 +233,9 @@ struct SimilarMoviesView: View {
 
     // MARK: - 滑动选择
 
-    /// 长按后不松手继续拖动：直接进入选择模式并一路圈选
-    private var longPressDragGesture: some Gesture {
+    /// 长按卡片进入选择模式，不松手继续拖动即可一路圈选；
+    /// 挂在高优先级上，长按成功后同一手势序列不会再把点击传给卡片。
+    private func longPressSelectGesture(_ movie: MovieSummary) -> some Gesture {
         LongPressGesture(minimumDuration: 0.3)
             .sequenced(
                 before: DragGesture(minimumDistance: 0, coordinateSpace: .named(cardSpace))
@@ -247,12 +243,12 @@ struct SimilarMoviesView: View {
             .onChanged { value in
                 guard case .second(true, let drag?) = value else { return }
                 if !selecting {
-                    guard let id = movieId(at: drag.location) else { return }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     withAnimation(.easeInOut(duration: 0.2)) {
                         selecting = true
-                        selectedIds = [id]
+                        selectedIds = [movie.id]
                     }
+                    // 从长按的这张卡片开始，往后划过都是“选中”
                     dragSelectMode = true
                     return
                 }
@@ -353,10 +349,12 @@ struct SimilarMoviesView: View {
 
     private func toggle(_ id: Int) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if selectedIds.contains(id) {
-            selectedIds.remove(id)
-        } else {
-            selectedIds.insert(id)
+        withAnimation(.easeInOut(duration: 0.15)) {
+            if selectedIds.contains(id) {
+                selectedIds.remove(id)
+            } else {
+                selectedIds.insert(id)
+            }
         }
     }
 
