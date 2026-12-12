@@ -227,10 +227,6 @@ export interface GalleryConfig {
   itemsPath: string;
   imagePath: string;
   scriptRegex: string;
-  // 渲染后自动点击：可配多条，按顺序执行（FlareSolverr 不支持）
-  clicks: ClickStep[];
-  clickSelector: string;
-  clickWaitMs: number;
 }
 
 export interface CustomDefinition {
@@ -249,6 +245,8 @@ export interface CustomDefinition {
   detail: {
     enabled: boolean;
     urlTemplate: string;
+    // 渲染后点击规则：打开详情页后按顺序执行，最后取 DOM 跑字段（与剧照无关）
+    clicks?: ClickStep[];
     fields: Record<string, FieldRule>;
     magnets: MagnetConfig;
     // 老规则的 JSON 里可能没有这一段，读取时按默认值兜底
@@ -310,6 +308,7 @@ export interface CustomTestResult {
   fields?: Record<string, unknown>;
   magnets?: Array<Record<string, unknown>>;
   missingFields?: string[];
+  // 详情测试返回点击规则执行完的最终 DOM，前台直接渲染
   html?: string;
 }
 
@@ -368,13 +367,4 @@ export interface CustomLintItem {
 export interface CustomLintResult {
   ok: boolean;
   items: CustomLintItem[];
-}
-
-/** 测试详情剧照的结果：step 说明命中的是 html / script / request 哪一步。 */
-export interface GalleryTestResult {
-  ok: boolean;
-  message: string;
-  count: number;
-  urls: string[];
-  step: string;
 }

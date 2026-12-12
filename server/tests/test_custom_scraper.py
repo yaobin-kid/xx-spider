@@ -890,7 +890,9 @@ GALLERY_DETAIL_HTML = """
 
 
 def _gallery_definition(
-    gallery: dict[str, Any], gallery_rule: dict[str, Any] | None = None
+    gallery: dict[str, Any],
+    gallery_rule: dict[str, Any] | None = None,
+    clicks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "title": {"selector": "h1", "attr": "text"},
@@ -903,6 +905,8 @@ def _gallery_definition(
         "baseUrl": "http://mock.local",
         "detail": {
             "enabled": True,
+            # 渲染后点击是详情页级配置，与剧照无关
+            "clicks": clicks or [],
             "fields": fields,
             "magnets": {"mode": "html", "magnetSelector": "a[href^='magnet:']"},
             "gallery": gallery,
@@ -1013,43 +1017,10 @@ CLICKED_DETAIL_HTML = """
 """
 
 
-def test_gallery_test_endpoint_reports_hit_step(test_client: TestClient) -> None:
-    """测试剧照接口：要能把“命中的是哪一步”告诉向导，方便调规则。"""
-    headers = _login_headers(test_client)
-    _install_gallery_fetch(
-        test_client,
-        GALLERY_DETAIL_HTML,
-        '<div class="photos"><a class="photo" href="/photos/g1.jpg"></a></div>',
-    )
-    definition = _gallery_definition(
-        {
-            "mode": "ajax-html",
-            "request": {
-                "urlTemplate": "http://mock.local/ajax/gallery?gid={gid}",
-                "method": "GET",
-            },
-            "vars": [{"name": "gid", "source": "detail-html", "regex": "gid\\s*=\\s*(\\d+)"}],
-        },
-        {"selector": "a.photo", "attr": "href", "multiple": True},
-    )
-    resp = test_client.post(
-        "/api/custom-sources/test-gallery",
-        json={"definition": definition, "detailUrl": "http://mock.local/detail/CCC-003"},
-        headers=headers,
-    )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["ok"] is True
-    assert body["step"] == "request"
-    assert body["count"] == 1
-    assert body["urls"] == ["http://mock.local/photos/g1.jpg"]
-    assert "剧照接口" in body["message"]
-
-
 def test_gallery_render_click_selector(
     test_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """渲染后自动点击：填了点击选择器时，Playwright 渲染会带上它，再解析剧照。"""
+    """渲染后自动点击：详情页级规则按顺序传给渲染器，再用最终 DOM 跑字段。"""
     from server.app.services.browser_renderer import RenderedPage
 
     captured: dict[str, Any] = {}
@@ -1067,15 +1038,13 @@ def test_gallery_render_click_selector(
 
     headers = _login_headers(test_client)
     definition = _gallery_definition(
-        {
-            "mode": "html",
-            # 多条点击规则：先点开剧照，再切到「全部」标签，全部执行完才取 DOM
-            "clicks": [
-                {"selector": "a.btn-gallery", "waitMs": 900, "sleepMs": 300},
-                {"selector": "a.tab-all", "waitMs": 500, "sleepMs": 0},
-            ],
-        },
+        {"mode": "html"},
         {"selector": "#sample-waterfall a.sample-box", "attr": "href", "multiple": True},
+        # 多条点击规则：先点开剧照，再切到「全部」标签，全部执行完才取 DOM
+        clicks=[
+            {"selector": "a.btn-gallery", "waitMs": 900, "sleepMs": 300},
+            {"selector": "a.tab-all", "waitMs": 500, "sleepMs": 0},
+        ],
     )
     resp = test_client.post(
         "/api/custom-sources/test-detail",
@@ -1094,3 +1063,5 @@ def test_gallery_render_click_selector(
         "http://mock.local/shots/1.jpg",
         "http://mock.local/shots/2.jpg",
     ]
+    # 最终 DOM 一并返回，前台直接渲染对照
+    assert "sample-waterfall" in body["html"]

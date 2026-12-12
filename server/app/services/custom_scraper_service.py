@@ -958,13 +958,11 @@ class CustomScraperService:
                     f"剧照模式是 {gallery.mode}，但剧照接口地址为空：剧照会取不到。"
                     "填上接口地址，或改成「自动兜底」让它先试详情页与 script。",
                 )
-            has_click = bool(gallery.clickSelector.strip()) or any(
-                step.selector.strip() for step in gallery.clicks
-            )
-            if gallery.enabled and has_click and not playwright_available():
+            has_click = any(step.selector.strip() for step in definition.detail.clicks)
+            if has_click and not playwright_available():
                 add(
                     "warning",
-                    "detail.gallery.clicks",
+                    "detail.clicks",
                     "已配置「渲染后自动点击」，但服务端没有可用的 Playwright："
                     "点击必须由 Playwright 执行，请先运行 "
                     "pip install playwright && playwright install chromium。",
@@ -1319,34 +1317,21 @@ class CustomScraperService:
                     break
         return self._normalize_gallery_urls(values, page_url, require_image=False)
 
-    def _gallery_click_steps(self, definition: CustomSourceDefinition) -> list[dict[str, Any]]:
-        """详情页「渲染后自动点击」的规则列表（按配置顺序执行）。"""
-        gallery = definition.detail.gallery
-        if not gallery.enabled:
-            return []
-        steps = [
+    def _detail_click_steps(self, definition: CustomSourceDefinition) -> list[dict[str, Any]]:
+        """详情页「渲染后自动点击」的规则列表（按配置顺序执行，与剧照无关）。"""
+        return [
             {
                 "selector": step.selector.strip(),
                 "waitMs": max(200, int(step.waitMs or 800)),
                 "sleepMs": max(0, int(step.sleepMs or 0)),
             }
-            for step in gallery.clicks
+            for step in definition.detail.clicks
             if step.selector.strip()
         ]
-        # 兼容旧配置：单条 clickSelector 视为唯一的一条规则
-        if not steps and gallery.clickSelector.strip():
-            steps.append(
-                {
-                    "selector": gallery.clickSelector.strip(),
-                    "waitMs": max(200, int(gallery.clickWaitMs or 1200)),
-                    "sleepMs": 0,
-                }
-            )
-        return steps
 
     def _detail_click_args(self, definition: CustomSourceDefinition) -> dict[str, Any]:
         """详情页需要「渲染后自动点击」时返回渲染参数，否则返回空 dict。"""
-        steps = self._gallery_click_steps(definition)
+        steps = self._detail_click_steps(definition)
         return {"click_steps": steps} if steps else {}
 
     async def _collect_gallery(
@@ -1658,66 +1643,6 @@ class CustomScraperService:
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"测试失败: {exc}", "items": [], "itemCount": 0}
 
-    async def test_gallery(
-        self,
-        definition: CustomSourceDefinition,
-        *,
-        detail_url: str = "",
-        list_item: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """单独测试「详情剧照」规则：抓详情页（含渲染后点击）→ 按配置兜底取剧照。
-
-        返回命中的是哪一步（html / script / request），方便判断规则该怎么调。
-        """
-        target = detail_url.strip()
-        if not target:
-            return {"ok": False, "message": "请先填写详情页地址", "count": 0, "urls": [], "step": ""}
-        step_names = {
-            "html": "详情页 HTML 选择器",
-            "script": "页面 script 正则兜底",
-            "request": "剧照接口",
-            "none": "未命中",
-        }
-        try:
-            html = await self._fetch_text(
-                target,
-                source_key="__wizard__",
-                definition=definition,
-                **self._detail_click_args(definition),
-            )
-            detail = self.parse_detail_html(html, target, definition)
-            merged = {**detail, **(list_item or {})}
-            trace: dict[str, Any] = {}
-            urls = await self._collect_gallery(
-                definition,
-                source_key="__wizard__",
-                detail_html=html,
-                detail_item=merged,
-                list_item=list_item or {},
-                detail_url=target,
-                trace_out=trace,
-            )
-            step = str(trace.get("step") or "none")
-            if not urls:
-                return {
-                    "ok": False,
-                    "message": "没有取到剧照。可检查图片选择器；"
-                    "如果剧照是点按钮才出现，填「渲染后自动点击」的选择器；"
-                    "若是独立接口返回，改用对应的剧照接口方式。",
-                    "count": 0,
-                    "urls": [],
-                    "step": step,
-                }
-            return {
-                "ok": True,
-                "message": f"取到 {len(urls)} 张剧照（来源：{step_names.get(step, step)}）",
-                "count": len(urls),
-                "urls": urls,
-                "step": step,
-            }
-        except Exception as exc:  # noqa: BLE001 - surfaced to wizard
-            return {"ok": False, "message": f"测试失败: {exc}", "count": 0, "urls": [], "step": ""}
-
     async def test_detail(
         self,
         definition: CustomSourceDefinition,
@@ -1760,10 +1685,13 @@ class CustomScraperService:
             return {
                 "ok": bool(detail.get("title") or detail.get("code")),
                 "message": f"详情规则命中，提取到 {len(magnets)} 条磁力"
-                + (f"，{len(gallery_urls)} 张剧照" if gallery_urls else ""),
+                + (f"，{len(_to_list(detail.get('galleryUrls')))} 张剧照"
+                   if detail.get("galleryUrls") else ""),
                 "fields": detail,
                 "magnets": magnets,
                 "missingFields": missing,
+                # 点击规则执行完的最终 DOM：前台直接渲染出来，方便对照选择器
+                "html": html,
             }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"测试失败: {exc}", "fields": {}, "magnets": []}

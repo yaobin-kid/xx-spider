@@ -4,7 +4,6 @@ import {
   fetchCustomHtml,
   lintCustomSource,
   testCustomDetail,
-  testCustomGallery,
   testCustomList,
   testCustomMagnet,
   updateCustomSource,
@@ -18,7 +17,6 @@ import type {
   CustomTestResult,
   FieldRule,
   GalleryConfig,
-  GalleryTestResult,
   MagnetVar,
 } from "../types";
 
@@ -94,9 +92,6 @@ const DEFAULT_GALLERY: GalleryConfig = {
   itemsPath: "",
   imagePath: "",
   scriptRegex: "",
-  clicks: [],
-  clickSelector: "",
-  clickWaitMs: 1200,
 };
 
 /** 剧照获取方式的说明：直接告诉用户什么情况该选哪个。 */
@@ -134,6 +129,7 @@ function defaultDefinition(): CustomDefinition {
     detail: {
       enabled: true,
       urlTemplate: "",
+      clicks: [],
       fields: {},
       magnets: {
         mode: "html",
@@ -596,7 +592,6 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
   // 抓到的 HTML 旁边渲染一份，方便直接用浏览器审查元素调选择器
   const [htmlPreviewUrl, setHtmlPreviewUrl] = useState("");
   const [htmlPreviewMode, setHtmlPreviewMode] = useState<"render" | "source">("render");
-  const [galleryTest, setGalleryTest] = useState<GalleryTestResult | null>(null);
   const [detectedVars, setDetectedVars] = useState<Array<{ name: string; value: string }>>([]);
   const [magnetTest, setMagnetTest] = useState<MagnetRequestTestResult | null>(null);
   const [detailUrl, setDetailUrl] = useState("");
@@ -634,11 +629,10 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
     });
   };
 
-  /** 修改剧照的点击规则列表（按索引修改 / 增删）。 */
+  /** 修改详情页的点击规则列表（按索引修改 / 增删）。 */
   const patchClicks = (updater: (steps: ClickStep[]) => ClickStep[]) => {
     patch((draft) => {
-      const current = draft.detail.gallery || { ...DEFAULT_GALLERY };
-      draft.detail.gallery = { ...current, clicks: updater([...(current.clicks || [])]) };
+      draft.detail.clicks = updater([...(draft.detail.clicks || [])]);
     });
   };
 
@@ -741,30 +735,14 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
       const listItem = (listResult?.items?.[0] as Record<string, unknown>) || {};
       const res = await testCustomDetail(currentDefinition(), targetDetailUrl, listItem);
       setDetailResult(res);
+      // 测试返回的是点击规则执行完的最终 DOM，直接渲染出来对照选择器
+      if (res.html) {
+        setHtmlPreview(res.html);
+        setHtmlPreviewUrl(targetDetailUrl);
+      }
       onToast(res.message);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "测试失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** 单独测试详情剧照：只跑剧照规则，并告诉你是哪一步命中/没命中。 */
-  const handleTestGallery = async () => {
-    setBusy(true);
-    try {
-      const targetDetailUrl =
-        detailUrl || (listResult?.items?.[0]?.detailUrl as string | undefined) || "";
-      if (!targetDetailUrl) {
-        onToast("请先填写详情页地址，或先测试列表规则拿到一个详情链接");
-        return;
-      }
-      const listItem = (listResult?.items?.[0] as Record<string, unknown>) || {};
-      const res = await testCustomGallery(currentDefinition(), targetDetailUrl, listItem);
-      setGalleryTest(res);
-      onToast(res.message);
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : "测试剧照失败");
     } finally {
       setBusy(false);
     }
@@ -1329,6 +1307,87 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               </button>
             </div>
           )}
+          <div className="click-rules">
+            <div className="click-rules-head">
+              <strong>渲染后自动点击</strong>
+              <span>
+                打开详情页后按顺序执行这些点击，全部执行完才取最终 DOM，
+                再用它跑下面的字段规则（与剧照无关，剧照也用这份 DOM）。
+              </span>
+            </div>
+            {(definition.detail.clicks || []).length === 0 && (
+              <p className="gallery-config-hint" style={{ margin: "0 0 6px" }}>
+                不需要点击就留空。要点「查看剧照」「展开简介」之类才出现内容时，在这里加规则；
+                需要连点几次（先展开再切标签）就加多条。
+              </p>
+            )}
+            {(definition.detail.clicks || []).map((step, idx) => (
+              <div className="click-step" key={idx}>
+                <span className="click-step-index">{idx + 1}</span>
+                <input
+                  placeholder="按钮选择器，如 a.btn-gallery"
+                  value={step.selector}
+                  onChange={(e) =>
+                    patchClicks((steps) => {
+                      steps[idx] = { ...steps[idx], selector: e.target.value };
+                      return steps;
+                    })
+                  }
+                />
+                <label className="click-step-num">
+                  等待
+                  <input
+                    type="number"
+                    min={200}
+                    max={20000}
+                    step={100}
+                    value={step.waitMs}
+                    onChange={(e) =>
+                      patchClicks((steps) => {
+                        steps[idx] = { ...steps[idx], waitMs: Number(e.target.value) || 800 };
+                        return steps;
+                      })
+                    }
+                  />
+                  ms
+                </label>
+                <label className="click-step-num">
+                  休眠
+                  <input
+                    type="number"
+                    min={0}
+                    max={20000}
+                    step={100}
+                    value={step.sleepMs}
+                    onChange={(e) =>
+                      patchClicks((steps) => {
+                        steps[idx] = { ...steps[idx], sleepMs: Number(e.target.value) || 0 };
+                        return steps;
+                      })
+                    }
+                  />
+                  ms
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => patchClicks((steps) => steps.filter((_, i) => i !== idx))}
+                >
+                  删除
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ marginTop: 6 }}
+              onClick={() =>
+                patchClicks((steps) => [...steps, { selector: "", waitMs: 800, sleepMs: 0 }])
+              }
+            >
+              + 添加点击规则
+            </button>
+          </div>
           <div className="rule-legend">
             <span>字段</span>
             <span>CSS 选择器</span>
@@ -1340,18 +1399,13 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
           {DETAIL_FIELD_LABELS.filter(({ key }) => key !== "galleryUrls").map(({ key, label, multiple }) =>
             renderDetailRuleRow(key, label, multiple)
           )}
-          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={busy}
-              onClick={() => handleFetchHtml(detailUrl)}
-            >
-              抓取详情 HTML
-            </button>
+          <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
             <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={handleTestDetail}>
               测试详情规则
             </button>
+            <span className="muted" style={{ fontSize: 12 }}>
+              一次跑完：渲染 → 点击 → 取最终 DOM → 各字段选择器
+            </span>
           </div>
           {detailResult && (
             <div style={{ marginTop: 12 }}>
@@ -1361,9 +1415,50 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                   ? `（未命中字段：${detailResult.missingFields.join("、")}）`
                   : ""}
               </div>
-              {detailResult.fields && (
-                <div className="preview-box">{JSON.stringify(detailResult.fields, null, 2)}</div>
-              )}
+              {(() => {
+                const fields = (detailResult.fields || {}) as Record<string, unknown>;
+                const cover = typeof fields.coverUrl === "string" ? fields.coverUrl : "";
+                const gallery = Array.isArray(fields.galleryUrls)
+                  ? (fields.galleryUrls as string[])
+                  : [];
+                const rest = Object.entries(fields).filter(
+                  ([key]) => key !== "coverUrl" && key !== "galleryUrls"
+                );
+                return (
+                  <>
+                    {cover && (
+                      <div className="field-media">
+                        <span className="field-media-label">封面</span>
+                        <a href={cover} target="_blank" rel="noreferrer" title={cover}>
+                          <img src={cover} alt="封面" referrerPolicy="no-referrer" />
+                        </a>
+                      </div>
+                    )}
+                    {gallery.length > 0 && (
+                      <div style={{ marginBottom: 10 }}>
+                        <span className="field-media-label">剧照（{gallery.length} 张，全部列出）</span>
+                        <div className="gallery-thumbs" style={{ maxHeight: 420 }}>
+                          {gallery.map((url, i) => (
+                            <a key={`${url}-${i}`} href={url} target="_blank" rel="noreferrer" title={url}>
+                              <img src={url} alt={`剧照 ${i + 1}`} loading="lazy" referrerPolicy="no-referrer" />
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="field-result-list">
+                      {rest.map(([key, value]) => (
+                        <div className="field-result-row" key={key}>
+                          <span className="field-result-key">{key}</span>
+                          <span className="field-result-value">
+                            {Array.isArray(value) ? value.join(" / ") : String(value ?? "")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
           {htmlPreview && (
@@ -1607,7 +1702,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               <span>
                 剧照的选择器/属性就在上面那条「剧照规则」里配（留空会用内置默认选择器）；
                 点了按钮才出现的用「渲染后自动点击」，独立接口返回的用「剧照接口」。
-                配完点「测试剧照」可单独验证。
+                剧照用的就是详情页「测试详情规则」跑出来的最终 DOM，不用单独测。
               </span>
             </div>
             <div className="rule-legend">
@@ -1660,86 +1755,6 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                     })
                   }
                 />
-              </div>
-              <div className="field" style={{ gridColumn: "1 / -1" }}>
-                <label>渲染后自动点击规则（按顺序执行，全部完成后才取最终 DOM）</label>
-                {(gallery.clicks || []).length === 0 && (
-                  <p className="gallery-config-hint" style={{ margin: "0 0 6px" }}>
-                    还没有规则。剧照要点「查看剧照」才出现时，在这里加一条；
-                    需要连点几次（先展开再切标签）就加多条。
-                  </p>
-                )}
-                {(gallery.clicks || []).map((step, idx) => (
-                  <div className="click-step" key={idx}>
-                    <span className="click-step-index">{idx + 1}</span>
-                    <input
-                      placeholder="按钮选择器，如 a.btn-gallery"
-                      value={step.selector}
-                      onChange={(e) =>
-                        patchClicks((steps) => {
-                          steps[idx] = { ...steps[idx], selector: e.target.value };
-                          return steps;
-                        })
-                      }
-                    />
-                    <label className="click-step-num">
-                      等待
-                      <input
-                        type="number"
-                        min={200}
-                        max={20000}
-                        step={100}
-                        value={step.waitMs}
-                        onChange={(e) =>
-                          patchClicks((steps) => {
-                            steps[idx] = { ...steps[idx], waitMs: Number(e.target.value) || 800 };
-                            return steps;
-                          })
-                        }
-                      />
-                      ms
-                    </label>
-                    <label className="click-step-num">
-                      休眠
-                      <input
-                        type="number"
-                        min={0}
-                        max={20000}
-                        step={100}
-                        value={step.sleepMs}
-                        onChange={(e) =>
-                          patchClicks((steps) => {
-                            steps[idx] = { ...steps[idx], sleepMs: Number(e.target.value) || 0 };
-                            return steps;
-                          })
-                        }
-                      />
-                      ms
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() =>
-                        patchClicks((steps) => steps.filter((_, i) => i !== idx))
-                      }
-                    >
-                      删除
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  style={{ marginTop: 6 }}
-                  onClick={() =>
-                    patchClicks((steps) => [
-                      ...steps,
-                      { selector: "", waitMs: 800, sleepMs: 0 },
-                    ])
-                  }
-                >
-                  + 添加点击规则
-                </button>
               </div>
               {gallery.mode !== "html" && (
                 <div className="field">
@@ -1794,40 +1809,6 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 </>
               )}
             </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
-              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={handleTestGallery}>
-                测试剧照
-              </button>
-              <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                只跑剧照规则，会告诉你命中的是哪一步
-              </span>
-            </div>
-
-            {galleryTest && (
-              <div style={{ marginTop: 10 }}>
-                <div className={galleryTest.ok ? "ok-banner" : "error-banner"} style={{ marginBottom: 8 }}>
-                  {galleryTest.message}
-                </div>
-                {galleryTest.urls.length > 0 && (
-                  <div className="gallery-thumbs">
-                    {galleryTest.urls.slice(0, 12).map((url) => (
-                      <a key={url} href={url} target="_blank" rel="noreferrer" title={url}>
-                        <img src={url} alt="剧照" loading="lazy" />
-                      </a>
-                    ))}
-                  </div>
-                )}
-                {galleryTest.urls.length > 12 && (
-                  <p className="gallery-config-hint">共 {galleryTest.count} 张，这里只预览前 12 张。</p>
-                )}
-                {galleryTest.urls.length > 0 && (
-                  <div className="preview-box" style={{ marginTop: 8, maxHeight: 160, overflow: "auto" }}>
-                    {galleryTest.urls.join("\n")}
-                  </div>
-                )}
-              </div>
-            )}
-
             <p className="gallery-config-hint">
               接口地址里的 {`{变量}`} 会自动复用下方「磁力参数变量」（如 gid、uc），
               也可以用 {`{externalId}`}、{`{code}`}、{`{detailUrl}`} 这些内置占位符。

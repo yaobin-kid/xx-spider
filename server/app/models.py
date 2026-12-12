@@ -348,17 +348,14 @@ class GalleryConfig(BaseModel):
     imagePath: str = ""
     # 从 <script> 里兜底提取图片地址的正则（分组 1），留空用内置默认
     scriptRegex: str = ""
-    # 渲染后自动点击：可配多条规则，按顺序执行，全部完成后才取最终 DOM。
-    # 只有 Playwright 渲染支持点击，FlareSolverr 不支持。
-    clicks: list[ClickStep] = Field(default_factory=list)
-    # 兼容旧配置：clicks 为空时，这条等价于唯一的一条点击规则（界面已不再使用）
-    clickSelector: str = ""
-    clickWaitMs: int = 1200
 
 
 class DetailConfig(BaseModel):
     enabled: bool = True
     urlTemplate: str = ""
+    # 渲染后自动点击：打开详情页后按顺序执行，全部执行完才取最终 DOM，
+    # 再用这个 DOM 跑各字段的 CSS 选择器。与剧照无关，剧照也吃同一份 DOM。
+    clicks: list[ClickStep] = Field(default_factory=list)
     fields: dict[str, FieldRule] = Field(default_factory=dict)
     magnets: MagnetConfig = Field(default_factory=MagnetConfig)
     gallery: GalleryConfig = Field(default_factory=GalleryConfig)

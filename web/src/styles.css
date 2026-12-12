@@ -1769,6 +1769,77 @@ th {
   padding: 6px 12px 10px;
 }
 
+/* 详情页的渲染后点击规则 */
+.click-rules {
+  margin: 12px 0 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+.click-rules-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+}
+
+.click-rules-head strong {
+  font-size: 13px;
+}
+
+.click-rules-head span {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+/* 详情测试结果：封面 + 字段值 */
+.field-media {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.field-media-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.field-media img {
+  width: 120px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  display: block;
+}
+
+.field-result-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 4px 14px;
+  margin-bottom: 8px;
+}
+
+.field-result-row {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.16);
+  padding: 3px 0;
+}
+
+.field-result-key {
+  flex: 0 0 92px;
+  color: var(--muted);
+}
+
+.field-result-value {
+  flex: 1;
+  word-break: break-all;
+}
+
 /* 渲染后自动点击：多条规则列表 */
 .click-step {
   display: flex;
