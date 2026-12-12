@@ -16,6 +16,8 @@ import type {
   ScrapeFailuresResponse,
   ScrapeProgress,
   ScrapeRetryResult,
+  SimilarGroupsResponse,
+  SimilarMoviesResponse,
   TombstoneListResponse,
   UserInfo,
 } from "./types";
@@ -132,6 +134,32 @@ export function listMovies(params: {
 
 export function getMovieDetail(id: number): Promise<MovieDetail> {
   return request<MovieDetail>(`/api/movies/${id}`);
+}
+
+/** 相关推荐：按番号、标题、演员、标签综合打分，附带匹配方式 */
+export function getSimilarMovies(id: number, limit = 12): Promise<SimilarMoviesResponse> {
+  return request<SimilarMoviesResponse>(`/api/movies/${id}/similar?limit=${limit}`);
+}
+
+/** 相似影片板块：同番号跨采集源分组，用于批量清理重复影片 */
+export function listSimilarGroups(limit = 40, minSize = 2): Promise<SimilarGroupsResponse> {
+  return request<SimilarGroupsResponse>(
+    `/api/movies/similar-groups?limit=${limit}&minSize=${minSize}`
+  );
+}
+
+/** 批量删除多部影片（逐个删除，每个都会留下墓碑，避免被重新采集） */
+export async function deleteMovies(ids: number[]): Promise<number> {
+  let deleted = 0;
+  for (const id of ids) {
+    try {
+      await deleteMovie(id);
+      deleted += 1;
+    } catch {
+      // 单部删除失败不影响其余条目，最终返回成功数量
+    }
+  }
+  return deleted;
 }
 
 export function deleteMovie(id: number): Promise<{ ok: boolean }> {

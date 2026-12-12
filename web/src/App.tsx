@@ -18,6 +18,7 @@ import {
 import { AuthCoverImage } from "./components/AuthCoverImage";
 import { MovieDetailModal } from "./components/MovieDetailModal";
 import { SettingsView } from "./components/SettingsView";
+import { SimilarMoviesModal } from "./components/SimilarMoviesModal";
 import type { DownloadTask, MovieSummary, ScrapeProgress, UserInfo } from "./types";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -67,6 +68,8 @@ export function App() {
   const progressTimerRef = useRef<number | null>(null);
 
   const [selectedMovieId, setSelectedMovieId] = useState<number | null>(null);
+  // 相似影片板块：同番号跨采集源分组，便于批量清理
+  const [showSimilar, setShowSimilar] = useState(false);
   const [history, setHistory] = useState<DownloadTask[]>([]);
   const [scrapeResult, setScrapeResult] = useState<{ message: string; logs: string[] } | null>(null);
   const [toast, setToast] = useState("");
@@ -396,6 +399,13 @@ export function App() {
               <button className="btn btn-secondary" onClick={refreshMovies}>
                 搜索
               </button>
+              <button
+                className="btn btn-secondary"
+                disabled={totalMovies === 0}
+                onClick={() => setShowSimilar(true)}
+              >
+                相似影片
+              </button>
               <button className="btn btn-primary" disabled={scraping} onClick={handleScrape}>
                 {scraping
                   ? scrapeProgress && scrapeProgress.totalPages > 0
@@ -606,6 +616,17 @@ export function App() {
         {tab === "settings" && <SettingsView onToast={showToast} />}
       </main>
 
+      {showSimilar && (
+        <SimilarMoviesModal
+          onClose={() => setShowSimilar(false)}
+          onOpenMovie={(id) => {
+            setShowSimilar(false);
+            setSelectedMovieId(id);
+          }}
+          onMoviesChanged={refreshMovies}
+        />
+      )}
+
       {selectedMovieId !== null && (
         <MovieDetailModal
           movieId={selectedMovieId}
@@ -616,6 +637,7 @@ export function App() {
             showToast("影片已删除");
           }}
           onViewedChanged={refreshMovies}
+          onMoviesChanged={refreshMovies}
           onPushDownload={handlePushDownload}
           statusLabel={labelForStatus}
         />

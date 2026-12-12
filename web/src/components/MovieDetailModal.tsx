@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { deleteMovie, getMovieDetail } from "../api";
-import type { MovieDetail } from "../types";
+import { useEffect, useRef, useState } from "react";
+import { deleteMovie, deleteMovies, getMovieDetail, getSimilarMovies } from "../api";
+import type { MovieDetail, SimilarMovie } from "../types";
 import { AuthCoverImage } from "./AuthCoverImage";
 import { AuthGalleryImage } from "./AuthGalleryImage";
 
@@ -9,27 +9,49 @@ interface Props {
   onClose: () => void;
   onDeleted?: () => void;
   onViewedChanged?: () => void;
+  /** 在详情里批量删除相关推荐后，通知首页刷新列表（不关闭弹窗） */
+  onMoviesChanged?: () => void;
   onPushDownload: (movieId: number, magnetId?: number) => Promise<void>;
   statusLabel: (status: string) => string;
 }
+
+/** 相关推荐的匹配原因标签 */
+const MATCH_LABELS: Record<string, string> = {
+  code: "同番号",
+  title: "标题相似",
+  actor: "演员相同",
+  tag: "标签相同",
+};
 
 export function MovieDetailModal({
   movieId,
   onClose,
   onDeleted,
   onViewedChanged,
+  onMoviesChanged,
   onPushDownload,
   statusLabel,
 }: Props) {
+  // 点击相关推荐会在同一个弹窗里切换影片，activeId 才是当前展示的影片
+  const [activeId, setActiveId] = useState(movieId);
   const [detail, setDetail] = useState<MovieDetail | null>(null);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
   // 点击剧照后的放大预览序号
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
-  const loadDetail = async () => {
+  // 相关推荐（跨采集源，按番号/标题/演员/标签打分）
+  const [similar, setSimilar] = useState<SimilarMovie[]>([]);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  // 相关推荐的选择模式：勾选后可批量删除重复影片
+  const [similarSelecting, setSimilarSelecting] = useState(false);
+  const [selectedSimilarIds, setSelectedSimilarIds] = useState<number[]>([]);
+  const [deletingSimilar, setDeletingSimilar] = useState(false);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  const loadDetail = async (id: number) => {
     try {
-      const d = await getMovieDetail(movieId);
+      const d = await getMovieDetail(id);
       setDetail(d);
       onViewedChanged?.();
     } catch (e) {
@@ -37,13 +59,74 @@ export function MovieDetailModal({
     }
   };
 
+  const loadSimilar = async (id: number) => {
+    setSimilarLoading(true);
+    try {
+      const res = await getSimilarMovies(id, 12);
+      setSimilar(res.items);
+    } catch {
+      // 相关推荐失败不影响详情本身
+      setSimilar([]);
+    } finally {
+      setSimilarLoading(false);
+    }
+  };
+
   useEffect(() => {
-    loadDetail();
+    setActiveId(movieId);
+    setError("");
+    setSimilarSelecting(false);
+    setSelectedSimilarIds([]);
+    setPreviewIndex(null);
   }, [movieId]);
 
+  useEffect(() => {
+    setSimilar([]);
+    void loadDetail(activeId);
+    void loadSimilar(activeId);
+  }, [activeId]);
+
+  /** 打开一部相关推荐：在同一个弹窗里切换，返回按钮由关闭弹窗承担。 */
+  const openMovie = (id: number) => {
+    if (id === activeId) return;
+    setActiveId(id);
+    setDetail(null);
+    panelRef.current?.scrollTo({ top: 0 });
+  };
+
+  const toggleSimilarSelected = (id: number) => {
+    setSelectedSimilarIds((ids) =>
+      ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]
+    );
+  };
+
+  const handleDeleteSimilar = async () => {
+    if (selectedSimilarIds.length === 0) return;
+    if (
+      !window.confirm(
+        `确定删除选中的 ${selectedSimilarIds.length} 部相关推荐吗？删除后会留下墓碑，采集时不会再次入库。`
+      )
+    ) {
+      return;
+    }
+    setDeletingSimilar(true);
+    try {
+      const deleted = await deleteMovies(selectedSimilarIds);
+      setSelectedSimilarIds([]);
+      setSimilarSelecting(false);
+      await loadSimilar(activeId);
+      onMoviesChanged?.();
+      if (deleted === 0) {
+        setError("删除失败，请稍后重试");
+      }
+    } finally {
+      setDeletingSimilar(false);
+    }
+  };
+
   const handlePush = async (magnetId?: number) => {
-    await onPushDownload(movieId, magnetId);
-    await loadDetail();
+    await onPushDownload(detail?.id ?? activeId, magnetId);
+    await loadDetail(activeId);
   };
 
   const handleDelete = async () => {
@@ -52,7 +135,7 @@ export function MovieDetailModal({
     }
     setDeleting(true);
     try {
-      await deleteMovie(movieId);
+      await deleteMovie(activeId);
       onDeleted?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "删除失败");
@@ -63,7 +146,7 @@ export function MovieDetailModal({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-panel" ref={panelRef} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ flex: 1, minWidth: 0 }}>
             <h2
@@ -91,6 +174,15 @@ export function MovieDetailModal({
             )}
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+            {activeId !== movieId && (
+              <button
+                className="btn btn-secondary btn-sm"
+                style={{ whiteSpace: "nowrap" }}
+                onClick={() => setActiveId(movieId)}
+              >
+                返回
+              </button>
+            )}
             {detail && (
               <button
                 className="btn btn-danger btn-sm"
@@ -223,6 +315,109 @@ export function MovieDetailModal({
             </div>
           </div>
         )}
+
+        <div style={{ marginTop: 20 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+              marginBottom: 10,
+            }}
+          >
+            <h4 style={{ margin: 0 }}>相关推荐 ({similar.length})</h4>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              {similarSelecting ? (
+                <>
+                  <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                    已选 {selectedSimilarIds.length} 部
+                  </span>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      setSelectedSimilarIds(
+                        selectedSimilarIds.length === similar.length
+                          ? []
+                          : similar.map((item) => item.id)
+                      )
+                    }
+                  >
+                    {similar.length > 0 && selectedSimilarIds.length === similar.length
+                      ? "取消全选"
+                      : "全选"}
+                  </button>
+                  <button
+                    className="btn btn-danger btn-sm"
+                    disabled={selectedSimilarIds.length === 0 || deletingSimilar}
+                    onClick={handleDeleteSimilar}
+                  >
+                    {deletingSimilar
+                      ? "删除中..."
+                      : `删除选中 (${selectedSimilarIds.length})`}
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    disabled={deletingSimilar}
+                    onClick={() => {
+                      setSimilarSelecting(false);
+                      setSelectedSimilarIds([]);
+                    }}
+                  >
+                    取消
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={similar.length === 0 || similarLoading}
+                  onClick={() => setSimilarSelecting(true)}
+                >
+                  管理
+                </button>
+              )}
+            </div>
+          </div>
+
+          {similarLoading ? (
+            <p style={{ color: "var(--muted)", fontSize: 13 }}>加载相关推荐...</p>
+          ) : similar.length === 0 ? (
+            <p style={{ color: "var(--muted)", fontSize: 13 }}>暂无相关推荐</p>
+          ) : (
+            <div className="similar-grid">
+              {similar.map((item) => {
+                const selected = selectedSimilarIds.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`similar-card ${selected ? "selected" : ""}`}
+                    title={item.title}
+                    onClick={() =>
+                      similarSelecting ? toggleSimilarSelected(item.id) : openMovie(item.id)
+                    }
+                  >
+                    {similarSelecting && (
+                      <span className="similar-check">{selected ? "✓" : ""}</span>
+                    )}
+                    <div className="similar-cover">
+                      <AuthCoverImage movieId={item.id} alt={item.title} />
+                    </div>
+                    <span className="similar-code">{item.code || item.externalId}</span>
+                    <span className="similar-title">{item.title}</span>
+                    <span className="similar-meta">
+                      <span className="similar-match">
+                        {MATCH_LABELS[item.matchType] || "相似"}
+                      </span>
+                      <span className="similar-source">{item.sourceName || item.sourceId}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {detail && previewIndex !== null && (
           <div className="gallery-preview-overlay" onClick={() => setPreviewIndex(null)}>

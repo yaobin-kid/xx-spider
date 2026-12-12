@@ -59,6 +59,30 @@ export interface MovieDetail extends MovieSummary {
   magnets: MagnetItem[];
 }
 
+/** 相关推荐：附带匹配方式（code/title/actor/tag）与相似度 */
+export interface SimilarMovie extends MovieSummary {
+  matchType: string;
+  similarity: number;
+}
+
+export interface SimilarMoviesResponse {
+  items: SimilarMovie[];
+}
+
+/** 相似影片分组：同一番号（多为不同采集源）归到一组，便于批量清理 */
+export interface SimilarGroup {
+  key: string;
+  matchType: string;
+  code: string;
+  title: string;
+  items: MovieSummary[];
+}
+
+export interface SimilarGroupsResponse {
+  groups: SimilarGroup[];
+  total: number;
+}
+
 export interface MovieListResponse {
   items: MovieSummary[];
   total: number;
