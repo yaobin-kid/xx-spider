@@ -20,6 +20,8 @@ struct SimilarMoviesView: View {
     @State private var cardFrames: [Int: CGRect] = [:]
     /// 本次拖动是选中(true)还是取消选中(false)，nil 表示还没开始拖
     @State private var dragSelectMode: Bool?
+    /// 长按进入选择模式后，手指抬起还会被识别成一次点击，用时间窗口把它挡掉
+    @State private var suppressTapUntil: Date = .distantPast
 
     private let cardSpace = "similarBoard"
 
@@ -157,19 +159,21 @@ struct SimilarMoviesView: View {
         )
     }
 
-    /// 不用 NavigationLink / Button：长按识别后点击事件会被吞掉，
-    /// 避免“长按进入选择模式后又把详情页打开”。点击与长按都显式处理。
+    /// 点击：普通模式进详情（push 到板块的导航栈），选择模式切换选中。
+    /// 长按用 simultaneousGesture，不抢点击识别；再用时间窗口挡掉长按抬起时的那一次点击，
+    /// 这样既不会“长按后误进详情”，也不会“点击进不了详情”。
     private func card(_ movie: MovieSummary) -> some View {
         cardBody(movie)
             .contentShape(Rectangle())
             .onTapGesture {
+                guard Date() >= suppressTapUntil else { return }
                 if selecting {
                     toggle(movie.id)
                 } else {
                     path.append(movie.id)
                 }
             }
-            .highPriorityGesture(longPressSelectGesture(movie))
+            .simultaneousGesture(longPressSelectGesture(movie))
     }
 
     private func cardBody(_ movie: MovieSummary) -> some View {
@@ -233,8 +237,7 @@ struct SimilarMoviesView: View {
 
     // MARK: - 滑动选择
 
-    /// 长按卡片进入选择模式，不松手继续拖动即可一路圈选；
-    /// 挂在高优先级上，长按成功后同一手势序列不会再把点击传给卡片。
+    /// 长按卡片进入选择模式，不松手继续拖动即可一路圈选。
     private func longPressSelectGesture(_ movie: MovieSummary) -> some Gesture {
         LongPressGesture(minimumDuration: 0.3)
             .sequenced(
@@ -242,6 +245,8 @@ struct SimilarMoviesView: View {
             )
             .onChanged { value in
                 guard case .second(true, let drag?) = value else { return }
+                // 长按已生效，紧随其后的抬起事件不要再当成点击
+                suppressTapUntil = Date().addingTimeInterval(0.5)
                 if !selecting {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     withAnimation(.easeInOut(duration: 0.2)) {
