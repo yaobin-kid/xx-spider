@@ -45,7 +45,7 @@ interface Props {
 type Section = "scrape" | "download" | "network" | "account";
 
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
-  { id: "scrape", label: "采集管理", hint: "采集插件、自定义采集源、定时采集" },
+  { id: "scrape", label: "采集管理", hint: "自定义采集源、定时采集、墓碑数据" },
   { id: "download", label: "下载管理", hint: "下载插件与默认下载参数" },
   { id: "network", label: "网络设置", hint: "代理、Cloudflare 过墙、Cookie" },
   { id: "account", label: "账号安全", hint: "登录密码与脚本令牌" },
@@ -851,7 +851,6 @@ export function SettingsView({ onToast }: Props) {
 
   if (!net) return <p style={{ color: "var(--muted)" }}>加载系统配置中...</p>;
 
-  const scraperPlugins = plugins.filter((p) => p.kind === "scraper");
   const downloaderPlugins = plugins.filter((p) => p.kind === "downloader");
   const enabledDownloaders = downloaderPlugins.filter((p) => p.enabled);
   const collectBusy = Boolean(collectingId) || retrying || batchRunning;
@@ -1326,11 +1325,13 @@ export function SettingsView({ onToast }: Props) {
                 </span>
               </div>
             </div>
-            {net.lastAutoScrapeMessage && (
-              <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-                最近一次自动采集（{net.lastAutoScrapeAt ? new Date(net.lastAutoScrapeAt).toLocaleString() : "-"}）：{net.lastAutoScrapeMessage}
-              </p>
-            )}
+            <div className={`auto-scrape-last ${net.lastAutoScrapeMessage.includes("失败") ? "is-error" : ""}`}>
+              <span>
+                最近一次自动采集：
+                {net.lastAutoScrapeAt ? formatLastScrapeTime(net.lastAutoScrapeAt) : "还没有执行记录"}
+              </span>
+              {net.lastAutoScrapeMessage && <span>{net.lastAutoScrapeMessage}</span>}
+            </div>
             <button
               className="btn btn-primary"
               style={{ marginTop: 8 }}
@@ -1338,18 +1339,6 @@ export function SettingsView({ onToast }: Props) {
             >
               保存定时采集配置
             </button>
-          </div>
-
-          <div className="panel-card">
-            <div className="panel-head">
-              <h3>采集插件</h3>
-            </div>
-            <p className="panel-desc">启用后才会出现在采集源下拉列表中；禁用不会删除已入库影片。</p>
-            {scraperPlugins.length === 0 ? (
-              <p style={{ color: "var(--muted)", fontSize: 13 }}>未发现采集插件。</p>
-            ) : (
-              scraperPlugins.map(renderPluginCard)
-            )}
           </div>
         </>
       )}

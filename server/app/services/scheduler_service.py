@@ -83,6 +83,7 @@ class ScrapeScheduler:
             return False
 
         self._running_scrape = True
+        logger.info("定时采集触发: 采集全部已启用规则（同站点串行、异站点并行）")
         try:
             res = await self.movies.run_scrape_batch(
                 [],

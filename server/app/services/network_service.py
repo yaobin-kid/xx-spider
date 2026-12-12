@@ -68,6 +68,20 @@ class NetworkService:
                     "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                     (NETWORK_SETTINGS_KEY, json.dumps(defaults, ensure_ascii=False), utc_now_iso()),
                 )
+                return
+            loaded = json.loads(row["value_json"])
+            # 一次性迁移：旧版定时采集按「单个内置插件源 + 全局页数」执行，参数已废弃。
+            # 清掉旧结果，让新版启动后能补跑当天（采集全部启用规则）。
+            if "autoScrapeSourceId" in loaded or "autoScrapePages" in loaded:
+                loaded.pop("autoScrapeSourceId", None)
+                loaded.pop("autoScrapePages", None)
+                loaded["lastAutoScrapeAt"] = ""
+                loaded["lastAutoScrapeMessage"] = ""
+                validated = NetworkSettingsPayload.model_validate(loaded).model_dump()
+                conn.execute(
+                    "UPDATE app_settings SET value_json = ?, updated_at = ? WHERE key = ?",
+                    (json.dumps(validated, ensure_ascii=False), utc_now_iso(), NETWORK_SETTINGS_KEY),
+                )
 
     def get_raw_settings(self) -> dict[str, Any]:
         """Return full unredacted settings for server-internal use ONLY."""
