@@ -1407,8 +1407,9 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               一次跑完：渲染 → 点击 → 取最终 DOM → 各字段选择器
             </span>
           </div>
+          <div className="detail-test-output">
           {detailResult && (
-            <div style={{ marginTop: 12 }}>
+            <div>
               <div className={detailResult.ok ? "ok-banner" : "error-banner"} style={{ marginBottom: 8 }}>
                 {detailResult.message}
                 {detailResult.missingFields && detailResult.missingFields.length > 0
@@ -1462,7 +1463,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             </div>
           )}
           {htmlPreview && (
-            <div className="html-preview" style={{ marginTop: 10 }}>
+            <div className="html-preview">
               <div className="html-preview-head">
                 <strong>抓取到的 HTML</strong>
                 <div className="html-preview-tabs">
@@ -1499,6 +1500,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               </p>
             </div>
           )}
+          </div>
         </>
       )}
 

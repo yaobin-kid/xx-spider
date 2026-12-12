@@ -1794,6 +1794,30 @@ th {
   color: var(--muted);
 }
 
+/* 详情测试输出：左边字段结果、右边最终 DOM 渲染，方便对照 */
+.detail-test-output {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  align-items: start;
+}
+
+.detail-test-output > * {
+  min-width: 0;
+}
+
+.detail-test-output .html-preview {
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-test-output .html-preview-frame {
+  flex: 1;
+  height: auto;
+  min-height: 560px;
+}
+
 /* 详情测试结果：封面 + 字段值 */
 .field-media {
   display: flex;

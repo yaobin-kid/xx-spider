@@ -1680,6 +1680,8 @@ class CustomScraperService:
             )
             if gallery_urls and len(gallery_urls) > len(_to_list(detail.get("galleryUrls"))):
                 detail["galleryUrls"] = gallery_urls
+            # 整页 HTML 单独用 html 字段返回给渲染预览，不要混在字段结果里
+            detail.pop("detailHtml", None)
             expected = ("code", "title", "actors", "tags", "releaseDate", "studio", "coverUrl")
             missing = [key for key in expected if not detail.get(key)]
             return {
