@@ -16,6 +16,7 @@ import type {
   ScrapeFailuresResponse,
   ScrapeProgress,
   ScrapeRetryResult,
+  TombstoneListResponse,
   UserInfo,
 } from "./types";
 
@@ -152,6 +153,47 @@ export async function fetchCoverBlobUrl(movieId: number): Promise<string> {
   if (!resp.ok) throw new Error("cover unavailable");
   const blob = await resp.blob();
   return URL.createObjectURL(blob);
+}
+
+/** 详情剧照：按序号取图，需带登录令牌 */
+export async function fetchGalleryBlobUrl(movieId: number, index: number): Promise<string> {
+  const token = getSavedToken();
+  const resp = await fetch(buildUrl(`/api/movies/${movieId}/images/${index}`), {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new Error("gallery image unavailable");
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
+}
+
+// ---------------------------------------------------------------------------
+// 墓碑管理：已手动删除的影片，采集时自动跳过
+// ---------------------------------------------------------------------------
+
+export function listTombstones(params: {
+  sourceId?: string;
+  keyword?: string;
+  page?: number;
+  size?: number;
+}): Promise<TombstoneListResponse> {
+  const sp = new URLSearchParams();
+  if (params.sourceId) sp.set("sourceId", params.sourceId);
+  if (params.keyword) sp.set("keyword", params.keyword);
+  sp.set("page", String(params.page ?? 1));
+  sp.set("size", String(params.size ?? 50));
+  return request<TombstoneListResponse>(`/api/movies/tombstones?${sp.toString()}`);
+}
+
+export function deleteTombstone(sourceId: string, externalId: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/api/movies/tombstones/${encodeURIComponent(sourceId)}/${encodeURIComponent(externalId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function clearTombstones(sourceId?: string): Promise<{ deleted: number }> {
+  const qs = sourceId ? `?sourceId=${encodeURIComponent(sourceId)}` : "";
+  return request<{ deleted: number }>(`/api/movies/tombstones${qs}`, { method: "DELETE" });
 }
 
 export function pushDownload(payload: {

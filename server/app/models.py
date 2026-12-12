@@ -44,6 +44,8 @@ class MagnetOut(BaseModel):
 class MovieSummaryOut(BaseModel):
     id: int
     sourceId: str
+    # 采集源展示名（客户端直接显示，避免只看到 source_id）
+    sourceName: str = ""
     externalId: str
     title: str
     code: str = ""
@@ -539,6 +541,21 @@ class ScrapeFailureOut(BaseModel):
 class ScrapeFailuresResponse(BaseModel):
     items: list[ScrapeFailureOut] = Field(default_factory=list)
     unresolvedCount: int = 0
+
+
+class TombstoneOut(BaseModel):
+    """墓碑记录：手动删除过的影片，采集时会被跳过。"""
+
+    sourceId: str
+    sourceName: str = ""
+    externalId: str
+    title: str = ""
+    deletedAt: str = ""
+
+
+class TombstoneListResponse(BaseModel):
+    items: list[TombstoneOut] = Field(default_factory=list)
+    total: int = 0
 
 
 class ScrapeRetryResponse(BaseModel):

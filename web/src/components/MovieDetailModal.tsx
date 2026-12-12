@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { deleteMovie, getMovieDetail } from "../api";
 import type { MovieDetail } from "../types";
 import { AuthCoverImage } from "./AuthCoverImage";
+import { AuthGalleryImage } from "./AuthGalleryImage";
 
 interface Props {
   movieId: number;
@@ -23,6 +24,8 @@ export function MovieDetailModal({
   const [detail, setDetail] = useState<MovieDetail | null>(null);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  // 点击剧照后的放大预览序号
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
   const loadDetail = async () => {
     try {
@@ -62,12 +65,22 @@ export function MovieDetailModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <div>
-            <h2 style={{ margin: 0, fontSize: 19 }}>{detail?.title || "加载中..."}</h2>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h2
+              style={{
+                margin: 0,
+                fontSize: 19,
+                lineHeight: 1.35,
+                overflowWrap: "anywhere",
+                wordBreak: "break-word",
+              }}
+            >
+              {detail?.title || "加载中..."}
+            </h2>
             {detail && (
               <div style={{ color: "var(--muted)", fontSize: 13, marginTop: 6, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                 {detail.code && <span className="code-pill">{detail.code}</span>}
-                <span>来源：{detail.sourceId}</span>
+                <span title={detail.sourceId}>来源：{detail.sourceName || detail.sourceId}</span>
                 {detail.rating && <span>评分：★ {detail.rating}</span>}
                 <span className={`badge status-${detail.downloadStatus}`}>
                   {statusLabel(detail.downloadStatus)}
@@ -77,17 +90,22 @@ export function MovieDetailModal({
               </div>
             )}
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
             {detail && (
               <button
                 className="btn btn-danger btn-sm"
+                style={{ whiteSpace: "nowrap" }}
                 disabled={deleting}
                 onClick={handleDelete}
               >
                 {deleting ? "删除中..." : "删除影片"}
               </button>
             )}
-            <button className="btn btn-secondary btn-sm" onClick={onClose}>
+            <button
+              className="btn btn-secondary btn-sm"
+              style={{ whiteSpace: "nowrap" }}
+              onClick={onClose}
+            >
               关闭
             </button>
           </div>
@@ -186,6 +204,39 @@ export function MovieDetailModal({
                 ))
               )}
             </div>
+          </div>
+        )}
+
+        {detail && detail.imageCount > 0 && (
+          <div style={{ marginTop: 18 }}>
+            <h4 style={{ margin: "8px 0" }}>剧照 ({detail.imageCount})</h4>
+            <div className="gallery-grid">
+              {Array.from({ length: detail.imageCount }, (_, i) => (
+                <AuthGalleryImage
+                  key={i}
+                  movieId={detail.id}
+                  index={i}
+                  alt={`${detail.title} 剧照 ${i + 1}`}
+                  onClick={() => setPreviewIndex(i)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {detail && previewIndex !== null && (
+          <div className="gallery-preview-overlay" onClick={() => setPreviewIndex(null)}>
+            <AuthGalleryImage movieId={detail.id} index={previewIndex} alt="剧照预览" />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm gallery-preview-close"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreviewIndex(null);
+              }}
+            >
+              关闭
+            </button>
           </div>
         )}
       </div>

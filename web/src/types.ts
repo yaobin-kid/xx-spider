@@ -26,6 +26,7 @@ export interface MagnetItem {
 export interface MovieSummary {
   id: number;
   sourceId: string;
+  sourceName: string;
   externalId: string;
   title: string;
   code: string;
@@ -54,6 +55,7 @@ export interface MovieSummary {
 export interface MovieDetail extends MovieSummary {
   detailLocalPath: string;
   coverLocalPath: string;
+  imageCount: number;
   magnets: MagnetItem[];
 }
 
@@ -388,4 +390,18 @@ export interface CustomLintItem {
 export interface CustomLintResult {
   ok: boolean;
   items: CustomLintItem[];
+}
+
+/** 墓碑记录：手动删除过的影片，采集时会被跳过。 */
+export interface Tombstone {
+  sourceId: string;
+  sourceName: string;
+  externalId: string;
+  title: string;
+  deletedAt: string;
+}
+
+export interface TombstoneListResponse {
+  items: Tombstone[];
+  total: number;
 }

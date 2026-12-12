@@ -27,7 +27,7 @@ from collections import deque
 from datetime import datetime
 from html import unescape as html_unescape
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -404,11 +404,38 @@ def normalize_movie_item(raw: dict[str, Any], *, detail_url: str = "", list_url:
 
 
 class _Throttle:
-    """Per-source pacing state used to mimic human browsing."""
+    """Per-site pacing state used to mimic human browsing.
+
+    按站点（而不是采集源）保存节流状态：同一个站点配了多条采集规则时，
+    它们必须共享同一份间隔与每分钟请求数配额，否则串行执行也会超频触发风控。
+    """
 
     def __init__(self) -> None:
         self.last_at: float = 0.0
         self.recent: deque[float] = deque()
+
+
+def site_group_key(url: str) -> str:
+    """把采集地址归一成站点分组键：去掉协议头、路径与末尾 ``/``，只保留小写主机名。
+
+    ``http://www.test.com``、``https://www.test.com/``、
+    ``https://www.test.com/list?page=1`` 都会归到 ``www.test.com``。
+    解析不出主机名时返回空串，由调用方退化为按采集源 ID 处理。
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"//{raw}"
+    try:
+        host = (urlsplit(raw).hostname or "").strip(".")
+    except ValueError:
+        host = ""
+    if not host:
+        # urlsplit 解析失败时退化为手工截断：去掉协议头，取第一个 / 之前的部分
+        host = raw.split("://")[-1].split("/")[0].split("?")[0].split("#")[0].split("@")[-1]
+        host = host.split(":")[0].strip(".")
+    return host.lower()
 
 
 class CustomScraperService:
@@ -537,9 +564,9 @@ class CustomScraperService:
             headers["Referer"] = referer
         return headers
 
-    async def _wait_turn(self, source_key: str, definition: CustomSourceDefinition, delay_ms: int | None = None) -> None:
+    async def _wait_turn(self, throttle_key: str, definition: CustomSourceDefinition, delay_ms: int | None = None) -> None:
         behavior = definition.behavior
-        throttle = self._throttles.setdefault(source_key, _Throttle())
+        throttle = self._throttles.setdefault(throttle_key, _Throttle())
         low = max(0, int(behavior.minDelayMs))
         high = max(low, int(behavior.maxDelayMs))
         gap = (random.randint(low, high) if high > low else low) / 1000.0
@@ -678,6 +705,8 @@ class CustomScraperService:
         attempts = max(1, int(net.retries or 1)) + 1
 
         last_exc: Exception | None = None
+        # 节流按站点共享：同站点的多条采集规则必须共用同一份间隔与配额
+        throttle_key = site_group_key(url) or source_key
 
         # 强制渲染：内容由 JS 动态生成时，直接请求只能拿到空壳，先交给渲染引擎。
         # 引擎按 net.renderEngine 选择，auto 模式会在 Playwright / FlareSolverr 之间自动回退。
@@ -685,6 +714,8 @@ class CustomScraperService:
         need_click = bool(click_steps)
         if (net.forceRender or need_click) and method.upper() == "GET":
             try:
+                # 渲染同样要占用配额，否则强制渲染的源会绕过全部节流
+                await self._wait_turn(throttle_key, definition, delay_ms)
                 solved_html, solved_cookies, solved_ua, engine = await self._render_page(
                     url,
                     net=net,
@@ -711,7 +742,7 @@ class CustomScraperService:
             raise RuntimeError("浏览器渲染失败: 返回了空页面")
 
         for attempt in range(attempts):
-            await self._wait_turn(source_key, definition, delay_ms)
+            await self._wait_turn(throttle_key, definition, delay_ms)
             try:
                 client_kwargs: dict[str, Any] = {
                     "timeout": timeout_sec,

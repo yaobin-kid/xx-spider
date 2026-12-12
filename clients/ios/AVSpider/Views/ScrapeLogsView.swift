@@ -11,12 +11,13 @@ struct ScrapeLogsView: View {
     var initialSourceId: String? = nil
 
     private enum LogFilter: String, CaseIterable {
-        case all, ok, error
+        case all, ok, running, error
 
         var title: String {
             switch self {
             case .all: return "全部"
             case .ok: return "成功"
+            case .running: return "采集中"
             case .error: return "失败"
             }
         }
@@ -44,7 +45,8 @@ struct ScrapeLogsView: View {
         switch filter {
         case .all: return logs
         case .ok: return logs.filter { $0.status == "ok" }
-        case .error: return logs.filter { $0.status != "ok" }
+        case .running: return logs.filter { $0.status == "running" }
+        case .error: return logs.filter { $0.status != "ok" && $0.status != "running" }
         }
     }
 
@@ -135,6 +137,14 @@ struct ScrapeLogsView: View {
                 }
             }
             .task { await bootstrap() }
+            .task(id: runningLogId) {
+                guard runningLogId != nil else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if Task.isCancelled { break }
+                    await reload()
+                }
+            }
         }
     }
 
@@ -166,8 +176,14 @@ struct ScrapeLogsView: View {
         switch item {
         case .all: return logs.count
         case .ok: return logs.filter { $0.status == "ok" }.count
-        case .error: return logs.filter { $0.status != "ok" }.count
+        case .running: return logs.filter { $0.status == "running" }.count
+        case .error: return logs.filter { $0.status != "ok" && $0.status != "running" }.count
         }
+    }
+
+    /// 正在采集的日志 ID：存在时按 2 秒轮询刷新，采集过程中也能看到统计变化
+    private var runningLogId: Int? {
+        logs.first(where: { $0.status == "running" })?.id
     }
 
     @ViewBuilder
@@ -225,16 +241,26 @@ struct ScrapeLogsView: View {
 
     // MARK: - 日志卡片
 
+    private func statusLabel(_ status: String) -> String {
+        if status == "ok" { return "成功" }
+        return status == "running" ? "采集中" : "失败"
+    }
+
+    private func statusColor(_ status: String) -> Color {
+        if status == "ok" { return .green }
+        return status == "running" ? .blue : .red
+    }
+
     private func logCard(_ log: CustomScrapeLog) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(log.status == "ok" ? "成功" : "失败")
+                Text(statusLabel(log.status))
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(log.status == "ok" ? Color.green : Color.red)
+                    .foregroundStyle(statusColor(log.status))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(
-                        (log.status == "ok" ? Color.green : Color.red).opacity(0.16)
+                        statusColor(log.status).opacity(0.16)
                     )
                     .clipShape(Capsule())
 
@@ -244,7 +270,9 @@ struct ScrapeLogsView: View {
 
                 Spacer()
 
-                Text("耗时 \(Self.formatDuration(log.startedAt, log.finishedAt))")
+                Text(log.status == "running"
+                    ? "进行中"
+                    : "耗时 \(Self.formatDuration(log.startedAt, log.finishedAt))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -500,8 +528,10 @@ struct ScrapeLogsView: View {
         let text = visibleLogs
             .map { log in
                 let head = "[\(Self.formatLogTime(log.startedAt))] "
-                    + (log.status == "ok" ? "成功" : "失败")
-                    + " 耗时 \(Self.formatDuration(log.startedAt, log.finishedAt))"
+                    + statusLabel(log.status)
+                    + (log.status == "running"
+                        ? " 进行中"
+                        : " 耗时 \(Self.formatDuration(log.startedAt, log.finishedAt))")
                     + " 解析 \(log.listItemCount) 入库 \(log.savedCount) 跳过 \(log.skippedCount)"
                 return ([head, log.message] + log.logs).filter { !$0.isEmpty }.joined(separator: "\n")
             }

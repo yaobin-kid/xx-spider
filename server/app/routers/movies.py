@@ -17,6 +17,7 @@ from ..models import (
     MovieSummaryOut,
     SimilarGroupsResponse,
     SimilarMoviesResponse,
+    TombstoneListResponse,
     UserInfo,
 )
 
@@ -68,6 +69,49 @@ def list_similar_groups(
     必须注册在 /movies/{movie_id} 之前，否则会被当成 movie_id 解析。
     """
     return container.movies.list_similar_groups(limit_groups=limit, min_size=minSize)
+
+
+@router.get("/movies/tombstones", response_model=TombstoneListResponse)
+def list_movie_tombstones(
+    sourceId: str | None = Query(default=None),
+    keyword: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    size: int = Query(default=50, ge=1, le=200),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> TombstoneListResponse:
+    """墓碑管理：手动删除过的影片会被记录，采集时自动跳过。
+
+    必须注册在 /movies/{movie_id} 之前，否则 "tombstones" 会被当成影片 ID 解析。
+    """
+    return TombstoneListResponse(
+        **container.movies.list_tombstones(
+            source_id=sourceId, keyword=keyword, page=page, size=size
+        )
+    )
+
+
+@router.delete("/movies/tombstones")
+def clear_movie_tombstones(
+    sourceId: str | None = Query(default=None),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, int]:
+    """清空墓碑：不传 sourceId 清空全部，传了只清该源。清空后这些条目可被重新采集。"""
+    return {"deleted": container.movies.clear_tombstones(sourceId)}
+
+
+@router.delete("/movies/tombstones/{source_id}/{external_id}")
+def delete_movie_tombstone(
+    source_id: str,
+    external_id: str,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, bool]:
+    """移出单条墓碑：之后采集可以重新入库该条目。"""
+    if not container.movies.delete_tombstone(source_id, external_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="墓碑记录不存在")
+    return {"ok": True}
 
 
 @router.get("/movies/{movie_id}", response_model=MovieDetailOut)

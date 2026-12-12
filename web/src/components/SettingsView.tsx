@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   changePassword,
+  clearTombstones,
   createCustomSource,
   clearCustomSourceMovies,
   deleteCustomSource,
+  deleteTombstone,
   getNetworkSettings,
   getSavedToken,
   getScrapeProgress,
@@ -11,6 +13,7 @@ import {
   listCustomScrapeLogs,
   listPlugins,
   listScrapeFailures,
+  listTombstones,
   retryScrapeFailures,
   runScrape,
   runScrapeBatch,
@@ -29,6 +32,7 @@ import type {
   PluginSchemaField,
   ScrapeFailure,
   ScrapeProgress,
+  Tombstone,
 } from "../types";
 import { CustomSourceWizard, ScraperGuide } from "./CustomSourceWizard";
 
@@ -128,8 +132,8 @@ export function SettingsView({ onToast }: Props) {
   const [logSource, setLogSource] = useState<CustomSource | null>(null);
   const [scrapeLogs, setScrapeLogs] = useState<CustomScrapeLog[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
-  // 日志筛选：只看成功 / 只看失败
-  const [logFilter, setLogFilter] = useState<"all" | "ok" | "error">("all");
+  // 日志筛选：只看成功 / 只看进行中 / 只看失败
+  const [logFilter, setLogFilter] = useState<"all" | "ok" | "running" | "error">("all");
   // 采集实时进度：采集接口是阻塞的，只能轮询快照
   const [progress, setProgress] = useState<ScrapeProgress | null>(null);
   // 失败条目队列：每个源的未解决失败条数
@@ -139,6 +143,11 @@ export function SettingsView({ onToast }: Props) {
   // 批量采集：勾选多个采集源后按站点分组并行（同站点仍串行）
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
   const [batchRunning, setBatchRunning] = useState(false);
+  // 墓碑管理：手动删除后留下、采集时会跳过的条目
+  const [tombstones, setTombstones] = useState<Tombstone[]>([]);
+  const [tombstoneTotal, setTombstoneTotal] = useState(0);
+  const [tombstoneKeyword, setTombstoneKeyword] = useState("");
+  const [tombstonesLoading, setTombstonesLoading] = useState(false);
   const progressTimerRef = useRef<number | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -155,6 +164,48 @@ export function SettingsView({ onToast }: Props) {
       })
     );
     setFailureCounts(Object.fromEntries(entries));
+  };
+
+  const loadTombstones = async (keywordArg?: string) => {
+    const kw = keywordArg ?? tombstoneKeyword;
+    setTombstonesLoading(true);
+    try {
+      const res = await listTombstones({ keyword: kw.trim() || undefined, size: 100 });
+      setTombstones(res.items);
+      setTombstoneTotal(res.total);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "加载墓碑数据失败");
+    } finally {
+      setTombstonesLoading(false);
+    }
+  };
+
+  const handleDeleteTombstone = async (item: Tombstone) => {
+    try {
+      await deleteTombstone(item.sourceId, item.externalId);
+      onToast("已移出墓碑，之后采集可以重新入库");
+      await loadTombstones();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "移出墓碑失败");
+    }
+  };
+
+  const handleClearTombstones = async () => {
+    if (tombstoneTotal === 0) return;
+    if (
+      !window.confirm(
+        `确定清空全部 ${tombstoneTotal} 条墓碑吗？清空后这些影片可能被重新采集入库。`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await clearTombstones();
+      onToast(`已清空 ${res.deleted} 条墓碑`);
+      await loadTombstones();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "清空墓碑失败");
+    }
   };
 
   const loadAll = async () => {
@@ -190,6 +241,7 @@ export function SettingsView({ onToast }: Props) {
 
   useEffect(() => {
     loadAll().catch((e) => onToast(e instanceof Error ? e.message : "读取配置失败"));
+    void loadTombstones("");
   }, []);
 
   const persistNetwork = async (overrides: Partial<NetworkSettings>, successMsg: string) => {
@@ -364,9 +416,15 @@ export function SettingsView({ onToast }: Props) {
   const buildLogsText = (logs: CustomScrapeLog[]) =>
     logs
       .map((log) => {
+        const statusText =
+          log.status === "ok" ? "成功" : log.status === "running" ? "采集中" : "失败";
+        const durationText =
+          log.status === "running"
+            ? "进行中"
+            : `耗时 ${formatLogDuration(log.startedAt, log.finishedAt)}`;
         const head =
-          `[${formatLogTime(log.startedAt)}] ${log.status === "ok" ? "成功" : "失败"}` +
-          ` 耗时 ${formatLogDuration(log.startedAt, log.finishedAt)}` +
+          `[${formatLogTime(log.startedAt)}] ${statusText}` +
+          ` ${durationText}` +
           ` 解析 ${log.listItemCount} 入库 ${log.savedCount} 跳过 ${log.skippedCount}`;
         return [head, log.message, ...log.logs].filter(Boolean).join("\n");
       })
@@ -428,6 +486,26 @@ export function SettingsView({ onToast }: Props) {
   };
 
   useEffect(() => stopProgressPolling, []);
+
+  // 有 running 日志时自动轮询刷新，采集过程中也能看到日志实时变化
+  const hasRunningLog = scrapeLogs.some((log) => log.status === "running");
+  useEffect(() => {
+    if (!logSource || !hasRunningLog) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      listCustomScrapeLogs(logSource.id, 50)
+        .then((res) => {
+          if (!cancelled) setScrapeLogs(res.items);
+        })
+        .catch(() => {
+          /* 轮询失败静默重试，不影响正在看的日志 */
+        });
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [logSource, hasRunningLog]);
 
   const handleRetryFailures = async (source: CustomSource) => {
     setRetrying(true);
@@ -870,7 +948,7 @@ export function SettingsView({ onToast }: Props) {
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       className="btn btn-secondary btn-sm"
-                      disabled={collectingId === source.id || retrying || batchRunning}
+                      disabled={collectingId !== null || retrying || batchRunning}
                       onClick={() => handleCollectCustom(source)}
                     >
                       {collectingId === source.id ? "采集中..." : "采集此源"}
@@ -878,7 +956,7 @@ export function SettingsView({ onToast }: Props) {
                     {(failureCounts[source.id] ?? 0) > 0 && (
                       <button
                         className="btn btn-primary btn-sm"
-                        disabled={retrying || collectingId === source.id || batchRunning}
+                        disabled={retrying || collectingId !== null || batchRunning}
                         onClick={() => handleRetryFailures(source)}
                       >
                         {retrying ? "重试中..." : `重试失败 ${failureCounts[source.id]} 条`}
@@ -950,6 +1028,89 @@ export function SettingsView({ onToast }: Props) {
               onToast={onToast}
               onSaved={handleCustomSaved}
             />
+          </div>
+
+          <div className="panel-card">
+            <div className="panel-head">
+              <h3>墓碑数据（{tombstoneTotal} 条）</h3>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={tombstonesLoading}
+                  onClick={() => loadTombstones()}
+                >
+                  {tombstonesLoading ? "刷新中..." : "刷新"}
+                </button>
+                <button
+                  className="btn btn-danger btn-sm"
+                  disabled={tombstoneTotal === 0}
+                  onClick={handleClearTombstones}
+                >
+                  清空全部墓碑
+                </button>
+              </div>
+            </div>
+            <p className="panel-desc">
+              手动删除的影片会留下墓碑，采集时自动跳过。移出墓碑后该条目可以重新入库。
+            </p>
+            <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+              <input
+                className="search-input"
+                value={tombstoneKeyword}
+                placeholder="搜索墓碑标题 / 外部 ID"
+                onChange={(e) => setTombstoneKeyword(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && loadTombstones()}
+              />
+              <button className="btn btn-secondary btn-sm" onClick={() => loadTombstones()}>
+                搜索
+              </button>
+            </div>
+            {tombstonesLoading ? (
+              <p style={{ color: "var(--muted)", fontSize: 13 }}>加载墓碑数据...</p>
+            ) : tombstones.length === 0 ? (
+              <p style={{ color: "var(--muted)", fontSize: 13 }}>暂无墓碑数据</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>影片</th>
+                      <th>来源</th>
+                      <th>外部 ID</th>
+                      <th>删除时间</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tombstones.map((item) => (
+                      <tr key={`${item.sourceId}:${item.externalId}`}>
+                        <td>{item.title || "-"}</td>
+                        <td>{item.sourceName || item.sourceId}</td>
+                        <td>
+                          <code>{item.externalId}</code>
+                        </td>
+                        <td>
+                          {item.deletedAt ? new Date(item.deletedAt).toLocaleString() : "-"}
+                        </td>
+                        <td>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleDeleteTombstone(item)}
+                          >
+                            移出墓碑
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {tombstoneTotal > tombstones.length && (
+              <p style={{ color: "var(--muted)", fontSize: 12, marginTop: 8 }}>
+                仅显示最近 {tombstones.length} 条，共 {tombstoneTotal} 条，可用搜索缩小范围。
+              </p>
+            )}
           </div>
 
           <div className="panel-card">
@@ -1318,7 +1479,11 @@ export function SettingsView({ onToast }: Props) {
                 {([
                   ["all", `全部 ${scrapeLogs.length}`],
                   ["ok", `成功 ${scrapeLogs.filter((l) => l.status === "ok").length}`],
-                  ["error", `失败 ${scrapeLogs.filter((l) => l.status !== "ok").length}`],
+                  ["running", `采集中 ${scrapeLogs.filter((l) => l.status === "running").length}`],
+                  [
+                    "error",
+                    `失败 ${scrapeLogs.filter((l) => l.status !== "ok" && l.status !== "running").length}`,
+                  ],
                 ] as const).map(([key, label]) => (
                   <button
                     key={key}
@@ -1362,12 +1527,22 @@ export function SettingsView({ onToast }: Props) {
                 visibleLogs.map((log) => (
                   <details key={log.id} className="scrape-log-card" open={log === visibleLogs[0]}>
                     <summary>
-                      <span className={`scrape-log-status ${log.status === "ok" ? "ok" : "error"}`}>
-                        {log.status === "ok" ? "成功" : "失败"}
+                      <span
+                        className={`scrape-log-status ${
+                          log.status === "ok"
+                            ? "ok"
+                            : log.status === "running"
+                              ? "running"
+                              : "error"
+                        }`}
+                      >
+                        {log.status === "ok" ? "成功" : log.status === "running" ? "采集中" : "失败"}
                       </span>
                       <span className="scrape-log-time">{formatLogTime(log.startedAt)}</span>
                       <span className="scrape-log-duration">
-                        耗时 {formatLogDuration(log.startedAt, log.finishedAt)}
+                        {log.status === "running"
+                          ? "进行中"
+                          : `耗时 ${formatLogDuration(log.startedAt, log.finishedAt)}`}
                       </span>
                     </summary>
                     <div className="scrape-log-stats">

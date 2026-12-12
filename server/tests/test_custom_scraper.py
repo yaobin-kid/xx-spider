@@ -36,6 +36,7 @@ from server.app.services.custom_scraper_service import (
     extract_value,
 )
 from server.app.services.movie_service import site_group_key
+from server.app.db import utc_now_iso
 
 
 @pytest.fixture()
@@ -1129,3 +1130,182 @@ def test_batch_scrape_requires_enabled_sources(test_client: TestClient) -> None:
     headers = _login_headers(test_client)
     resp = test_client.post("/api/scrape/run-batch", json={}, headers=headers)
     assert resp.status_code == 400
+
+
+def test_same_site_runs_are_strictly_serialized(test_client: TestClient) -> None:
+    """同一域名的多个采集源必须严格串行，不同域名才允许并行（风控要求）。"""
+    headers = _login_headers(test_client)
+    movies = test_client.app.state.container.movies
+
+    def create(name: str, base_url: str) -> str:
+        definition = copy.deepcopy(DEFINITION)
+        definition["baseUrl"] = base_url
+        resp = test_client.post(
+            "/api/custom-sources",
+            json={"name": name, "enabled": True, "definition": definition},
+            headers=headers,
+        )
+        assert resp.status_code == 201, resp.text
+        return resp.json()["id"]
+
+    same_a = create("同站A", "http://mock.local")
+    same_b = create("同站B", "https://mock.local/")
+    other = create("异站", "https://other.local/")
+
+    # 站点锁必须按归一化后的主机名共享
+    assert movies._site_lock(same_a) is movies._site_lock(same_b)
+    assert movies._site_lock(same_a) is not movies._site_lock(other)
+
+    events: list[tuple[str, str]] = []
+
+    async def fake_impl(**kwargs: Any) -> dict[str, Any]:
+        sid = str(kwargs.get("source_id") or "")
+        events.append(("start", sid))
+        await asyncio.sleep(0.05)
+        events.append(("end", sid))
+        return {"savedCount": 0, "message": "ok"}
+
+    movies._run_scrape_impl = fake_impl  # type: ignore[method-assign]
+
+    async def run_all() -> None:
+        await asyncio.gather(
+            movies.run_scrape(source_id=same_a),
+            movies.run_scrape(source_id=same_b),
+            movies.run_scrape(source_id=other),
+        )
+
+    asyncio.run(run_all())
+
+    def interval(sid: str) -> tuple[int, int]:
+        return events.index(("start", sid)), events.index(("end", sid))
+
+    a = interval(same_a)
+    b = interval(same_b)
+    # 同站点的两个源区间不允许重叠（严格串行）
+    assert a[1] < b[0] or b[1] < a[0]
+    # 异站源可以与同站源并行（它的开始早于同站任务结束）
+    assert events.index(("start", other)) < max(a[1], b[1])
+
+
+def test_movie_source_name_and_tombstone_management(test_client: TestClient) -> None:
+    """影片要返回采集源名称；墓碑要能统计、搜索、单条移出与整体清空。"""
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "墓碑测试源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    payload = {
+        "sourceId": source_id,
+        "action": "list",
+        "page": 1,
+        "pages": 1,
+        "skipExisting": True,
+        "fetchDetails": True,
+    }
+    assert test_client.post("/api/scrape/run", json=payload, headers=headers).status_code == 200
+
+    listing = test_client.get(f"/api/movies?sourceId={source_id}", headers=headers).json()
+    assert listing["total"] == 1
+    movie = listing["items"][0]
+    # 列表与详情都应带采集源展示名，而不是只给 source_id
+    assert movie["sourceName"] == "墓碑测试源"
+    detail = test_client.get(f"/api/movies/{movie['id']}", headers=headers).json()
+    assert detail["sourceName"] == "墓碑测试源"
+
+    # 删除影片会留下墓碑
+    assert test_client.delete(f"/api/movies/{movie['id']}", headers=headers).status_code == 200
+    tombstones = test_client.get("/api/movies/tombstones", headers=headers).json()
+    assert tombstones["total"] == 1
+    item = tombstones["items"][0]
+    assert item["sourceId"] == source_id
+    assert item["sourceName"] == "墓碑测试源"
+    assert item["externalId"] == movie["externalId"]
+
+    # 墓碑存在时重新采集应跳过该条目
+    again = test_client.post("/api/scrape/run", json=payload, headers=headers)
+    assert again.status_code == 200
+    assert again.json()["savedCount"] == 0
+    assert again.json()["tombstoneSkipped"] == 1
+
+    # 搜索墓碑
+    found = test_client.get(
+        "/api/movies/tombstones", params={"keyword": movie["title"]}, headers=headers
+    ).json()
+    assert found["total"] == 1
+
+    # 单条移出墓碑后可以重新采集入库
+    removed = test_client.delete(
+        f"/api/movies/tombstones/{source_id}/{movie['externalId']}", headers=headers
+    )
+    assert removed.status_code == 200
+    assert test_client.get("/api/movies/tombstones", headers=headers).json()["total"] == 0
+    restored = test_client.post("/api/scrape/run", json=payload, headers=headers)
+    assert restored.status_code == 200
+    assert restored.json()["savedCount"] == 1
+
+    # 再次删除生成墓碑后，整体清空
+    listing = test_client.get(f"/api/movies?sourceId={source_id}", headers=headers).json()
+    test_client.delete(f"/api/movies/{listing['items'][0]['id']}", headers=headers)
+    cleared = test_client.delete("/api/movies/tombstones", headers=headers)
+    assert cleared.status_code == 200
+    assert cleared.json()["deleted"] == 1
+    assert test_client.get("/api/movies/tombstones", headers=headers).json()["total"] == 0
+
+
+def test_running_scrape_log_visible_before_finish(test_client: TestClient) -> None:
+    """采集开始就要有 running 日志；结束时复用同一行，不产生重复记录。"""
+    headers = _login_headers(test_client)
+    movies = test_client.app.state.container.movies
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "日志测试源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    started_at = utc_now_iso()
+    log_id = movies._start_scrape_log(source_id, started_at)
+    assert log_id
+    # 模拟采集中：写入进度并回写 running 日志
+    movies._source_progress[source_id] = {
+        **movies._new_progress(source_id, "日志测试源"),
+        "running": True,
+        "status": "running",
+        "processed": 3,
+        "message": "第 1/2 页 · 正在解析",
+        "currentTitle": "AAA-001",
+    }
+    movies._touch_running_log(source_id)
+
+    logs = test_client.get(
+        f"/api/custom-sources/{source_id}/logs", headers=headers
+    ).json()["items"]
+    assert len(logs) == 1
+    assert logs[0]["status"] == "running"
+    assert logs[0]["finishedAt"] == ""
+    assert logs[0]["listItemCount"] == 3
+    assert logs[0]["message"] == "第 1/2 页 · 正在解析"
+
+    # 采集结束：复用同一行改成 ok
+    movies._record_scrape_log(
+        source_id,
+        started_at,
+        status="ok",
+        result={"savedCount": 2, "listItemCount": 5, "message": "采集完成"},
+        log_id=log_id,
+    )
+    logs = test_client.get(
+        f"/api/custom-sources/{source_id}/logs", headers=headers
+    ).json()["items"]
+    assert len(logs) == 1
+    assert logs[0]["status"] == "ok"
+    assert logs[0]["savedCount"] == 2
+    assert logs[0]["finishedAt"] != ""

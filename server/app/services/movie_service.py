@@ -13,7 +13,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 from ..db import Database, utc_now_iso
 from ..models import (
@@ -27,7 +27,7 @@ from ..models import (
     SimilarMovieOut,
     SimilarMoviesResponse,
 )
-from .custom_scraper_service import CustomScraperService
+from .custom_scraper_service import CustomScraperService, site_group_key
 from .network_service import NetworkService
 from .plugin_manager import PluginError, PluginManager
 from .storage_service import StorageService, sniff_image_mime
@@ -41,30 +41,6 @@ NEW_WINDOW = timedelta(hours=24)
 # 批量采集的站点分组并发上限（可被设置里的 scrapeConcurrency 覆盖）
 DEFAULT_SCRAPE_CONCURRENCY = 3
 MAX_SCRAPE_CONCURRENCY = 10
-
-
-def site_group_key(url: str) -> str:
-    """把采集地址归一成站点分组键，用于「同站串行、异站并行」。
-
-    去掉协议头、路径与末尾的 ``/``，仅保留小写主机名，因此
-    ``http://www.test.com``、``https://www.test.com/``、
-    ``https://www.test.com/list?page=1`` 都会归到 ``www.test.com``。
-    解析不出主机名时返回空串，由调用方退化为按采集源 ID 单独分组。
-    """
-    raw = (url or "").strip()
-    if not raw:
-        return ""
-    if "://" not in raw:
-        raw = f"//{raw}"
-    try:
-        host = (urlsplit(raw).hostname or "").strip(".")
-    except ValueError:
-        host = ""
-    if not host:
-        # urlsplit 解析失败时退化为手工截断：去掉协议头，取第一个 / 之前的部分
-        host = raw.split("://")[-1].split("/")[0].split("?")[0].split("#")[0].split("@")[-1]
-        host = host.split(":")[0].strip(".")
-    return host.lower()
 
 
 # 封面按需拉取的控制：短超时、少重试、限制并发，并对失败做短期缓存，
@@ -195,22 +171,56 @@ class MovieService:
         # 按源拆分的进度快照与展示名，批量并行时各源各自更新
         self._source_progress: dict[str, dict[str, Any]] = {}
         self._source_names: dict[str, str] = {}
+        self._source_name_cache: dict[str, str] = {}
+        self._source_name_cache_at: float = 0.0
+        # 运行中的采集日志行：开始时就落库，进度按节流回写，结束后复用同一行收尾
+        self._active_log_ids: dict[str, int] = {}
+        self._active_log_at: dict[str, float] = {}
         self._parallel_meta: dict[str, int] = {}
+        # 站点级互斥锁：同一域名的多条采集规则必须严格串行，避免并发触发风控
+        self._site_locks: dict[str, asyncio.Lock] = {}
         self._cover_sem = asyncio.Semaphore(COVER_CONCURRENCY)
         self._cover_fail: dict[int, float] = {}
+
+    def _source_name_map(self) -> dict[str, str]:
+        """采集源 ID → 展示名映射（含已禁用的自定义源），30 秒内复用缓存。"""
+        now = time.monotonic()
+        if self._source_name_cache_at and now - self._source_name_cache_at < 30:
+            return self._source_name_cache
+        names: dict[str, str] = {}
+        try:
+            for item in self.custom.list_sources():
+                sid = str(item.get("id") or "")
+                if sid:
+                    names[sid] = str(item.get("name") or sid)
+        except Exception:  # noqa: BLE001 - 名称映射失败不应影响影片列表
+            pass
+        try:
+            for plugin in self.plugins.list_plugins("scraper"):
+                pid = str(plugin.get("id") or "")
+                if pid:
+                    names[pid] = str((plugin.get("manifest") or {}).get("name") or pid)
+        except Exception:  # noqa: BLE001
+            pass
+        self._source_name_cache = names
+        self._source_name_cache_at = now
+        return names
 
     def _row_to_summary(
         self,
         row: Any,
         magnet_count: int = 0,
         best_magnet_id: int | None = None,
+        source_names: dict[str, str] | None = None,
     ) -> MovieSummaryOut:
         tags = json.loads(row["tags"] or "[]")
         actors = json.loads(row["actors"] or "[]") if "actors" in row.keys() else []
         viewed_at = row["viewed_at"] if "viewed_at" in row.keys() else None
+        names = source_names if source_names is not None else self._source_name_map()
         return MovieSummaryOut(
             id=int(row["id"]),
             sourceId=row["source_id"],
+            sourceName=names.get(str(row["source_id"]), str(row["source_id"])),
             externalId=row["external_id"],
             title=row["title"],
             code=row["code"] or "",
@@ -1017,10 +1027,16 @@ class MovieService:
         }
 
     async def run_scrape(self, **kwargs: Any) -> dict[str, Any]:
-        """Run a scraper. 同源互斥；不同源可并行（批量采集按站点分组调度）。"""
+        """Run a scraper. 同站点严格串行（站点级锁），不同站点可并行。"""
         from_batch = bool(kwargs.pop("_from_batch", False))
         if self._batch_running and not from_batch:
             raise RuntimeError("批量采集正在执行，请稍后再试")
+        source_id = str(kwargs.get("source_id") or "")
+        # 同一个域名的多条采集规则必须排队执行：这里兜住所有入口（手动单源、批量、定时）
+        async with self._site_lock(source_id):
+            return await self._run_scrape_task(**kwargs)
+
+    async def _run_scrape_task(self, **kwargs: Any) -> dict[str, Any]:
         source_id = str(kwargs.get("source_id") or "")
         if source_id in self._running_sources:
             raise RuntimeError("该采集源正在采集，请稍后再试")
@@ -1030,6 +1046,8 @@ class MovieService:
             self._parallel_meta = {}
         self._running_sources.add(source_id)
         started_at = utc_now_iso()
+        # 先落一条 running 日志：并行采集时日志页也能立刻看到这个源在跑
+        log_id = self._start_scrape_log(source_id, started_at)
         self._source_progress[source_id] = {
             **self._new_progress(source_id, self._source_display_name(source_id)),
             "running": True,
@@ -1041,7 +1059,9 @@ class MovieService:
         try:
             result = await self._run_scrape_impl(**kwargs)
         except Exception as exc:
-            self._record_scrape_log(source_id, started_at, status="error", message=str(exc))
+            self._record_scrape_log(
+                source_id, started_at, status="error", message=str(exc), log_id=log_id
+            )
             self._update_progress(
                 source_id,
                 running=False,
@@ -1052,7 +1072,7 @@ class MovieService:
             raise
         finally:
             self._running_sources.discard(source_id)
-        self._record_scrape_log(source_id, started_at, status="ok", result=result)
+        self._record_scrape_log(source_id, started_at, status="ok", result=result, log_id=log_id)
         self._update_progress(
             source_id,
             running=False,
@@ -1233,6 +1253,15 @@ class MovieService:
             groups.setdefault(self._source_site_key(sid), []).append(sid)
         return groups
 
+    def _site_lock(self, source_id: str) -> asyncio.Lock:
+        """取站点级互斥锁：同域名的采集任务无论从哪个入口触发都排队执行。"""
+        key = self._source_site_key(source_id)
+        lock = self._site_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._site_locks[key] = lock
+        return lock
+
     def _scrape_concurrency(self) -> int:
         """读取设置里的并行组数上限（1~10，默认 3）。"""
         try:
@@ -1251,6 +1280,7 @@ class MovieService:
         )
         snapshot.update(fields)
         self._sync_aggregate()
+        self._touch_running_log(source_id)
 
     def _sync_aggregate(self) -> None:
         self._scrape_progress = self._aggregate_progress()
@@ -1334,6 +1364,85 @@ class MovieService:
             return empty
         return dict(progress)
 
+    def _start_scrape_log(self, source_id: str, started_at: str) -> int | None:
+        """采集开始就先落一条 running 日志，避免并行采集时日志页看不到任务。
+
+        返回日志行 ID，采集结束后由 ``_record_scrape_log`` 更新同一行。
+        """
+        if not source_id.startswith("custom_"):
+            return None
+        source_name = self._source_display_name(source_id)
+        try:
+            with self.db.session() as conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO custom_scrape_logs (
+                        source_id, source_name, started_at, finished_at, status,
+                        list_item_count, saved_count, skipped_count, tombstone_skipped,
+                        no_magnet_skipped, detail_failed_count, message, logs_json
+                    ) VALUES (?, ?, ?, '', 'running', 0, 0, 0, 0, 0, 0, '采集中…', '[]')
+                    """,
+                    (source_id, source_name, started_at),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM custom_scrape_logs
+                    WHERE source_id = ? AND id NOT IN (
+                        SELECT id FROM custom_scrape_logs
+                        WHERE source_id = ?
+                        ORDER BY id DESC
+                        LIMIT 50
+                    )
+                    """,
+                    (source_id, source_id),
+                )
+                log_id = int(cursor.lastrowid or 0)
+        except Exception as exc:  # 日志写入失败不能影响采集
+            logger.warning("创建采集日志失败 %s: %s", source_id, exc)
+            return None
+        if log_id:
+            self._active_log_ids[source_id] = log_id
+            self._active_log_at[source_id] = 0.0
+        return log_id or None
+
+    def _touch_running_log(self, source_id: str) -> None:
+        """把运行中进度回写到 running 日志（最多 2.5 秒一次），让日志页实时可见。"""
+        log_id = self._active_log_ids.get(source_id)
+        if not log_id:
+            return
+        snapshot = self._source_progress.get(source_id)
+        if not snapshot or not snapshot.get("running"):
+            return
+        now = time.monotonic()
+        if now - self._active_log_at.get(source_id, 0.0) < 2.5:
+            return
+        self._active_log_at[source_id] = now
+        message = str(snapshot.get("message") or "采集中…")
+        current_title = str(snapshot.get("currentTitle") or "")
+        detail_logs = [part for part in (message, current_title) if part]
+        try:
+            with self.db.session() as conn:
+                conn.execute(
+                    """
+                    UPDATE custom_scrape_logs
+                    SET finished_at = '', status = 'running',
+                        list_item_count = ?, saved_count = ?, skipped_count = ?,
+                        detail_failed_count = ?, message = ?, logs_json = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        int(snapshot.get("processed") or 0),
+                        int(snapshot.get("savedCount") or 0),
+                        int(snapshot.get("skippedCount") or 0),
+                        int(snapshot.get("failedCount") or 0),
+                        message,
+                        json.dumps(detail_logs, ensure_ascii=False),
+                        log_id,
+                    ),
+                )
+        except Exception as exc:  # noqa: BLE001 - 进度回写失败不应影响采集
+            logger.warning("更新采集进度日志失败 %s: %s", source_id, exc)
+
     def _record_scrape_log(
         self,
         source_id: str,
@@ -1342,8 +1451,9 @@ class MovieService:
         status: str,
         result: dict[str, Any] | None = None,
         message: str = "",
+        log_id: int | None = None,
     ) -> None:
-        """给自定义采集源留一条采集日志，并只保留该源最近 50 条。"""
+        """写入/更新一条采集日志，并只保留该源最近 50 条。"""
         if not source_id.startswith("custom_"):
             return
         result = result or {}
@@ -1366,33 +1476,52 @@ class MovieService:
             str(result.get("message") or message),
             json.dumps(result.get("logs") or [], ensure_ascii=False),
         )
+        if log_id:
+            # 复用采集开始时创建的 running 行，保证日志页不会出现两条重复记录
+            row = (*row[1:], log_id)
         try:
             with self.db.session() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO custom_scrape_logs (
-                        source_id, source_name, started_at, finished_at, status,
-                        list_item_count, saved_count, skipped_count, tombstone_skipped,
-                        no_magnet_skipped, detail_failed_count, message, logs_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    row,
-                )
-                # 每个采集源只保留最近 50 条日志
-                conn.execute(
-                    """
-                    DELETE FROM custom_scrape_logs
-                    WHERE source_id = ? AND id NOT IN (
-                        SELECT id FROM custom_scrape_logs
-                        WHERE source_id = ?
-                        ORDER BY id DESC
-                        LIMIT 50
+                if log_id:
+                    conn.execute(
+                        """
+                        UPDATE custom_scrape_logs
+                        SET source_name = ?, started_at = ?, finished_at = ?, status = ?,
+                            list_item_count = ?, saved_count = ?, skipped_count = ?,
+                            tombstone_skipped = ?, no_magnet_skipped = ?,
+                            detail_failed_count = ?, message = ?, logs_json = ?
+                        WHERE id = ?
+                        """,
+                        row,
                     )
-                    """,
-                    (source_id, source_id),
-                )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO custom_scrape_logs (
+                            source_id, source_name, started_at, finished_at, status,
+                            list_item_count, saved_count, skipped_count, tombstone_skipped,
+                            no_magnet_skipped, detail_failed_count, message, logs_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        row,
+                    )
+                    # 每个采集源只保留最近 50 条日志
+                    conn.execute(
+                        """
+                        DELETE FROM custom_scrape_logs
+                        WHERE source_id = ? AND id NOT IN (
+                            SELECT id FROM custom_scrape_logs
+                            WHERE source_id = ?
+                            ORDER BY id DESC
+                            LIMIT 50
+                        )
+                        """,
+                        (source_id, source_id),
+                    )
         except Exception as exc:  # 日志写入失败不能影响采集结果
             logger.warning("写入采集日志失败 %s: %s", source_id, exc)
+        finally:
+            self._active_log_ids.pop(source_id, None)
+            self._active_log_at.pop(source_id, None)
 
     def list_scrape_logs(self, source_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """返回某个采集源最近的采集日志（按时间倒序）。"""
@@ -1531,9 +1660,16 @@ class MovieService:
         ]
 
     async def retry_scrape_failures(self, source_id: str, *, limit: int = 100) -> dict[str, Any]:
-        """只重试失败队列里的条目：重新补抓详情 → 尝试入库 → 成功则移出队列。"""
+        """只重试失败队列里的条目；与同站点的采集任务严格串行。"""
         if not source_id.startswith("custom_"):
             raise ValueError("仅自定义采集源支持失败重试")
+        async with self._site_lock(source_id):
+            return await self._retry_scrape_failures_locked(source_id, limit=limit)
+
+    async def _retry_scrape_failures_locked(
+        self, source_id: str, *, limit: int = 100
+    ) -> dict[str, Any]:
+        """重新补抓详情 → 尝试入库 → 成功则移出队列。"""
         if source_id in self._running_sources:
             raise RuntimeError("该采集源正在采集，请稍后再试")
         if self._batch_running:
@@ -1556,6 +1692,7 @@ class MovieService:
             self._parallel_meta = {}
         self._running_sources.add(source_id)
         started_at = utc_now_iso()
+        log_id = self._start_scrape_log(source_id, started_at)
         self._source_progress[source_id] = {
             **self._new_progress(source_id, self._source_display_name(source_id)),
             "running": True,
@@ -1651,6 +1788,23 @@ class MovieService:
                     self._record_scrape_failure(source_id, item, f"重试失败：{exc}")
                 finally:
                     self._update_progress(source_id, savedCount=saved, failedCount=failed)
+        except Exception as exc:
+            # 重试整体失败也要收尾，避免日志里留下永远 running 的记录
+            self._record_scrape_log(
+                source_id,
+                started_at,
+                status="error",
+                message=f"失败重试中断：{exc}",
+                log_id=log_id,
+            )
+            self._update_progress(
+                source_id,
+                running=False,
+                status="error",
+                finishedAt=utc_now_iso(),
+                message=f"失败重试中断：{exc}",
+            )
+            raise
         finally:
             self._running_sources.discard(source_id)
 
@@ -1687,6 +1841,7 @@ class MovieService:
                 "message": f"[失败重试] {message}",
                 "logs": logs,
             },
+            log_id=log_id,
         )
         return result
 
@@ -2033,6 +2188,80 @@ class MovieService:
                     continue
                 seen.setdefault(sid, sid)
         return [{"id": k, "name": v} for k, v in seen.items()]
+
+    def list_tombstones(
+        self,
+        *,
+        source_id: str | None = None,
+        keyword: str | None = None,
+        page: int = 1,
+        size: int = 50,
+    ) -> dict[str, Any]:
+        """墓碑列表：已手动删除、采集时会被跳过的条目。"""
+        page = max(1, page)
+        size = max(1, min(size, 200))
+        where_clauses: list[str] = []
+        params: list[Any] = []
+        if source_id:
+            where_clauses.append("source_id = ?")
+            params.append(source_id.strip())
+        if keyword and keyword.strip():
+            kw = f"%{keyword.strip()}%"
+            where_clauses.append("(title LIKE ? OR external_id LIKE ?)")
+            params.extend([kw, kw])
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        offset = (page - 1) * size
+        with self.db.session() as conn:
+            total_row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM deleted_movies {where_sql}", params
+            ).fetchone()
+            total = int(total_row["cnt"]) if total_row else 0
+            rows = conn.execute(
+                f"""
+                SELECT source_id, external_id, title, deleted_at
+                FROM deleted_movies
+                {where_sql}
+                ORDER BY deleted_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, size, offset],
+            ).fetchall()
+        names = self._source_name_map()
+        return {
+            "items": [
+                {
+                    "sourceId": r["source_id"],
+                    "sourceName": names.get(str(r["source_id"]), str(r["source_id"])),
+                    "externalId": r["external_id"],
+                    "title": r["title"] or "",
+                    "deletedAt": r["deleted_at"],
+                }
+                for r in rows
+            ],
+            "total": total,
+        }
+
+    def delete_tombstone(self, source_id: str, external_id: str) -> bool:
+        """移出单条墓碑：之后采集可以重新入库该条目。"""
+        with self.db.session() as conn:
+            cursor = conn.execute(
+                "DELETE FROM deleted_movies WHERE source_id = ? AND external_id = ?",
+                (source_id, external_id),
+            )
+        return cursor.rowcount > 0
+
+    def clear_tombstones(self, source_id: str | None = None) -> int:
+        """清空墓碑（可按源）：清空后这些条目可被重新采集。"""
+        with self.db.session() as conn:
+            if source_id:
+                cursor = conn.execute(
+                    "DELETE FROM deleted_movies WHERE source_id = ?", (source_id,)
+                )
+            else:
+                cursor = conn.execute("DELETE FROM deleted_movies")
+        count = cursor.rowcount
+        self._source_name_cache_at = 0.0
+        return max(0, int(count or 0))
 
     async def delete_movie(self, movie_id: int) -> bool:
         """Delete one movie and its local cover/detail/gallery files (physical delete)."""
