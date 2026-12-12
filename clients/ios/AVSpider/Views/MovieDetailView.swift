@@ -421,8 +421,6 @@ struct MovieDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let movieId: Int
     var onUpdated: (() -> Void)? = nil
-    /// 点击相似影片时的打开方式；由外部传入“替换当前页”的实现，避免详情层层嵌套
-    var onOpenSimilar: ((Int) -> Void)? = nil
 
     @State private var detail: MovieDetail?
     @State private var coverImage: UIImage?
@@ -537,7 +535,7 @@ struct MovieDetailView: View {
         } message: {
             Text("本地封面、剧照、详情和下载记录会一并删除，下载器中的任务不受影响。")
         }
-        // 用 id 驱动：点击相似影片时是“替换当前详情”，视图可能被复用，需要按新 id 重新加载
+        // 用 id 驱动：从相关推荐进入新的详情页时视图可能被复用，需要按新 id 重新加载
         .task(id: movieId) { await loadDetail() }
         .fullScreenCover(item: $viewerTarget) { target in
             DetailImageViewerScreen(
@@ -796,20 +794,11 @@ struct MovieDetailView: View {
                     spacing: 14
                 ) {
                     ForEach(similar) { movie in
-                        if let onOpenSimilar {
-                            // 由外部用“替换当前详情”的方式打开，避免相关推荐层层嵌套
-                            Button {
-                                onOpenSimilar(movie.id)
-                            } label: {
-                                SimilarMovieCard(movie: movie)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            NavigationLink(value: movie.id) {
-                                SimilarMovieCard(movie: movie)
-                            }
-                            .buttonStyle(.plain)
+                        // 在新的详情页打开（push），返回即可回到上一部
+                        NavigationLink(value: movie.id) {
+                            SimilarMovieCard(movie: movie)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.top, 2)
@@ -944,7 +933,7 @@ struct MovieDetailView: View {
     }
 
     private func loadDetail() async {
-        // 点击相似影片时是替换当前详情页，先清空上一部的数据，避免闪现旧内容
+        // 换了影片先清空上一部的数据，避免闪现旧内容
         detail = nil
         coverImage = nil
         similar = []

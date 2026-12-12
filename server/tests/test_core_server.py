@@ -516,13 +516,17 @@ async def test_xunlei_nas_plugin_protocol(monkeypatch: pytest.MonkeyPatch) -> No
     assert res2["status"] == "duplicate"
 
 def test_is_recent_new_badge_window() -> None:
-    """NEW 标识只看入库时间：7 天内为真，过期或未来时间都不应标记。"""
+    """NEW 标识只看入库时间：24 小时内为真，超过或未来时间都不应标记。"""
     from datetime import datetime, timedelta, timezone
 
     from server.app.services.movie_service import _is_recent
 
     now = datetime.now(timezone.utc)
-    assert _is_recent((now - timedelta(days=2)).isoformat()) is True
+    assert _is_recent((now - timedelta(hours=2)).isoformat()) is True
+    assert _is_recent((now - timedelta(hours=23)).isoformat()) is True
+    # 昨天（超过 24 小时）入库的不再是 NEW
+    assert _is_recent((now - timedelta(days=1, hours=1)).isoformat()) is False
+    assert _is_recent((now - timedelta(days=3)).isoformat()) is False
     assert _is_recent((now - timedelta(days=30)).isoformat()) is False
     # 未来时间通常来自时钟不准或导入时区错乱，不能一直显示 NEW
     assert _is_recent((now + timedelta(days=3)).isoformat()) is False

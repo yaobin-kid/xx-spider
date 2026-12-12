@@ -35,8 +35,8 @@ from .storage_service import StorageService, sniff_image_mime
 logger = logging.getLogger(__name__)
 
 BTIH_RE = re.compile(r"xt=urn:btih:([A-Za-z0-9]{32,40})", re.IGNORECASE)
-# 新增数据标识窗口：入库 7 天内视为 NEW
-NEW_WINDOW = timedelta(days=7)
+# 新增数据标识窗口：只有最近 24 小时入库的才标 NEW（7 天会让几天前的旧数据一直闪 NEW）
+NEW_WINDOW = timedelta(hours=24)
 
 # 封面按需拉取的控制：短超时、少重试、限制并发，并对失败做短期缓存，
 # 避免大量失效封面把连接和事件循环拖住（表现为其它接口卡顿、刷屏 502）。

@@ -495,11 +495,6 @@ struct MovieFeedView: View {
                     onUpdated: {
                         // 详情页会异步标记“已看”，返回列表时只刷新已加载的页，不要重置分页
                         Task { await refreshLoadedPages() }
-                    },
-                    onOpenSimilar: { nextId in
-                        // 用新详情替换当前详情页，避免一路点相似影片堆积多层
-                        guard !detailPath.isEmpty else { return }
-                        detailPath = Array(detailPath.dropLast()) + [nextId]
                     }
                 )
             }

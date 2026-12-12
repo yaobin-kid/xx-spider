@@ -55,7 +55,8 @@ struct SimilarMoviesView: View {
                     .padding(.bottom, selecting ? 76 : 0)
                     .coordinateSpace(name: cardSpace)
                     .onPreferenceChange(CardFrameKey.self) { cardFrames = $0 }
-                    .simultaneousGesture(dragSelectGesture)
+                    // 长按手势挂在内容容器上（挂在每张卡片上会让 ScrollView 抢不到拖动、列表滑不动）
+                    .simultaneousGesture(longPressSelectGesture)
                 }
             }
             .refreshable { await reload(forceRefresh: true) }
@@ -89,11 +90,6 @@ struct SimilarMoviesView: View {
                 movieId: movieId,
                 onUpdated: {
                     Task { await reload(forceRefresh: true) }
-                },
-                onOpenSimilar: { nextId in
-                    // 替换当前详情页，避免连续点相似影片时越叠越深
-                    guard !path.isEmpty else { return }
-                    path = Array(path.dropLast()) + [nextId]
                 }
             )
         }
@@ -160,8 +156,8 @@ struct SimilarMoviesView: View {
     }
 
     /// 点击：普通模式进详情（push 到板块的导航栈），选择模式切换选中。
-    /// 长按用 simultaneousGesture，不抢点击识别；再用时间窗口挡掉长按抬起时的那一次点击，
-    /// 这样既不会“长按后误进详情”，也不会“点击进不了详情”。
+    /// 卡片上不挂任何拖动手势，否则 ScrollView 收不到拖动，列表就滑不动了；
+    /// 长按统一由容器上的手势处理，长按抬起的那一次点击用时间窗口挡掉。
     private func card(_ movie: MovieSummary) -> some View {
         cardBody(movie)
             .contentShape(Rectangle())
@@ -173,7 +169,6 @@ struct SimilarMoviesView: View {
                     path.append(movie.id)
                 }
             }
-            .simultaneousGesture(longPressSelectGesture(movie))
     }
 
     private func cardBody(_ movie: MovieSummary) -> some View {
@@ -235,10 +230,11 @@ struct SimilarMoviesView: View {
         )
     }
 
-    // MARK: - 滑动选择
+    // MARK: - 长按圈选
 
-    /// 长按卡片进入选择模式，不松手继续拖动即可一路圈选。
-    private func longPressSelectGesture(_ movie: MovieSummary) -> some Gesture {
+    /// 长按卡片进入选择模式，不松手继续拖动即可一路圈选；
+    /// 选择模式下轻滑仍然是滚动列表，按住稍停再滑才是圈选。
+    private var longPressSelectGesture: some Gesture {
         LongPressGesture(minimumDuration: 0.3)
             .sequenced(
                 before: DragGesture(minimumDistance: 0, coordinateSpace: .named(cardSpace))
@@ -248,26 +244,17 @@ struct SimilarMoviesView: View {
                 // 长按已生效，紧随其后的抬起事件不要再当成点击
                 suppressTapUntil = Date().addingTimeInterval(0.5)
                 if !selecting {
+                    guard let id = movieId(at: drag.location) else { return }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     withAnimation(.easeInOut(duration: 0.2)) {
                         selecting = true
-                        selectedIds = [movie.id]
+                        selectedIds = [id]
                     }
                     // 从长按的这张卡片开始，往后划过都是“选中”
                     dragSelectMode = true
                     return
                 }
                 applyDrag(at: drag.location)
-            }
-            .onEnded { _ in dragSelectMode = nil }
-    }
-
-    /// 选择模式下按住滑动：划过即选中（从已选卡片起滑则划过去是取消选中）
-    private var dragSelectGesture: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .named(cardSpace))
-            .onChanged { value in
-                guard selecting else { return }
-                applyDrag(at: value.location)
             }
             .onEnded { _ in dragSelectMode = nil }
     }
