@@ -130,6 +130,7 @@ export interface NetworkSettings {
   autoScrapeTime: string;
   autoScrapeSourceId: string;
   autoScrapePages: number;
+  scrapeConcurrency: number;
   lastAutoScrapeAt: string;
   lastAutoScrapeMessage: string;
 }
@@ -313,6 +314,22 @@ export interface CustomTestResult {
 }
 
 /** 采集实时进度：采集接口是阻塞调用，前端轮询这个快照展示进度。 */
+export interface ScrapeSourceProgress {
+  sourceId: string;
+  sourceName: string;
+  running: boolean;
+  status: string;
+  page: number;
+  totalPages: number;
+  processed: number;
+  totalItems: number;
+  savedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  currentTitle: string;
+  message: string;
+}
+
 export interface ScrapeProgress {
   running: boolean;
   sourceId: string;
@@ -328,6 +345,10 @@ export interface ScrapeProgress {
   message: string;
   startedAt: string;
   finishedAt: string;
+  sourceCount?: number;
+  finishedCount?: number;
+  groupCount?: number;
+  sources?: ScrapeSourceProgress[];
 }
 
 /** 采集失败条目：详情补抓或入库失败时记录，可单独重试。 */

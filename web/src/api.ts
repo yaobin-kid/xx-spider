@@ -245,6 +245,44 @@ export function runScrape(payload: {
   });
 }
 
+export function runScrapeBatch(payload: {
+  sourceIds?: string[];
+  pages?: number;
+  skipExisting?: boolean;
+}): Promise<{
+  sourceCount: number;
+  groupCount: number;
+  concurrency: number;
+  succeeded: number;
+  failed: number;
+  savedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  message: string;
+  items: Array<{
+    sourceId: string;
+    sourceName: string;
+    group: string;
+    ok: boolean;
+    savedCount: number;
+    skippedCount: number;
+    failedCount: number;
+    message: string;
+    error?: string;
+  }>;
+}> {
+  return request("/api/scrape/run-batch", {
+    method: "POST",
+    body: JSON.stringify({
+      sourceIds: payload.sourceIds || [],
+      action: "list",
+      pages: payload.pages,
+      skipExisting: payload.skipExisting ?? true,
+      fetchDetails: true,
+    }),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 自定义采集源
 // ---------------------------------------------------------------------------

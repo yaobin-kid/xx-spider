@@ -318,6 +318,20 @@ final class APIClient: ObservableObject {
         return try await requestJSON(path: "/api/scrape/run", method: "POST", body: bodyData)
     }
 
+    /// 批量采集：按站点分组并行（同站点串行，不同站点并行）。
+    /// `sourceIds` 为空时后端会采集全部已启用的采集源。
+    func runScrapeBatch(sourceIds: [String], pages: Int? = nil) async throws -> ScrapeBatchResponse {
+        var body: [String: Any] = [
+            "sourceIds": sourceIds,
+            "action": "list",
+            "skipExisting": true,
+            "fetchDetails": true
+        ]
+        if let pages { body["pages"] = pages }
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+        return try await requestJSON(path: "/api/scrape/run-batch", method: "POST", body: bodyData)
+    }
+
     /// 采集日志：某个自定义采集源最近几次采集的统计（解析 / 入库 / 跳过 / 墓碑跳过）
     func fetchScrapeLogs(sourceId: String, limit: Int = 50) async throws -> [CustomScrapeLog] {
         let resp: CustomScrapeLogsResponse = try await requestJSON(

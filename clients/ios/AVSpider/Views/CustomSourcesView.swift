@@ -13,6 +13,10 @@ struct CustomSourcesView: View {
     @State private var progress: ScrapeProgress?
     @State private var banner: String?
     @State private var logTarget: LogSheetTarget?
+    // 批量采集：勾选多个源后按站点分组并行（同站点仍串行）
+    @State private var isSelecting = false
+    @State private var selectedIds: Set<String> = []
+    @State private var batchRunning = false
 
     var body: some View {
         List {
@@ -35,18 +39,56 @@ struct CustomSourcesView: View {
                 }
             }
 
+            if let progress, let items = progress.sources, items.count > 1 {
+                Section("并行采集进度") {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(item.sourceName.isEmpty ? item.sourceId : item.sourceName)
+                                    .font(.caption.weight(.semibold))
+                                Spacer()
+                                Text(item.running ? "进行中" : (item.status == "ok" ? "完成" : "失败"))
+                                    .font(.caption2)
+                                    .foregroundStyle(
+                                        item.running
+                                            ? Color.blue
+                                            : (item.status == "ok" ? Color.green : Color.red)
+                                    )
+                            }
+                            Text(progressLine(item))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
             Section {
                 ForEach(sources) { source in
                     row(source)
                 }
             } footer: {
-                Text("启停会立即生效；采集只跑该源最近 1 页，已入库的会自动跳过。")
-                    .font(.caption2)
+                Text(
+                    isSelecting
+                        ? "勾选多个采集源后并行采集：同域名串行、不同域名并行。"
+                        : "启停会立即生效；采集只跑该源最近 1 页，已入库的会自动跳过。"
+                )
+                .font(.caption2)
             }
         }
         .navigationTitle("采集源管理")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if !sources.isEmpty && collectingId == nil && !batchRunning {
+                    Button(isSelecting ? "完成" : "选择") {
+                        isSelecting.toggle()
+                        if !isSelecting {
+                            selectedIds.removeAll()
+                        }
+                    }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     Task { await reload(forceRefresh: true) }
@@ -54,6 +96,27 @@ struct CustomSourcesView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .disabled(loading)
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting {
+                HStack {
+                    Text("已选 \(selectedIds.count) 个采集源")
+                        .font(.footnote)
+                    Spacer()
+                    Button {
+                        Task { await collectBatch() }
+                    } label: {
+                        Text(batchRunning ? "并行采集中..." : "并行采集选中")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(selectedIds.isEmpty || batchRunning || collectingId != nil)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.bar)
             }
         }
         .overlay(alignment: .top) {
@@ -78,58 +141,88 @@ struct CustomSourcesView: View {
 
     @ViewBuilder
     private func row(_ source: CustomSourceItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(source.name)
-                        .font(.subheadline.weight(.semibold))
-                    Text(source.id)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+        HStack(alignment: .top, spacing: 10) {
+            if isSelecting {
+                Button {
+                    toggleSelection(source.id)
+                } label: {
+                    Image(
+                        systemName: selectedIds.contains(source.id)
+                            ? "checkmark.circle.fill"
+                            : "circle"
+                    )
+                    .font(.title3)
+                    .foregroundStyle(
+                        selectedIds.contains(source.id) ? Color.accentColor : Color.secondary
+                    )
                 }
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { source.enabled },
-                    set: { value in Task { await toggle(source, enabled: value) } }
-                ))
-                .labelsHidden()
-                .disabled(togglingId == source.id)
+                .buttonStyle(.plain)
+                .padding(.top, 2)
             }
 
-            if collectingId == source.id, let progress {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(progressLine(progress))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    ProgressView(value: progressFraction(progress))
-                        .tint(.blue)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(source.name)
+                            .font(.subheadline.weight(.semibold))
+                        Text(source.id)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !isSelecting {
+                        Toggle("", isOn: Binding(
+                            get: { source.enabled },
+                            set: { value in Task { await toggle(source, enabled: value) } }
+                        ))
+                        .labelsHidden()
+                        .disabled(togglingId == source.id || batchRunning)
+                    }
                 }
-            }
 
-            HStack(spacing: 8) {
-                Button {
-                    Task { await collect(source) }
-                } label: {
-                    Text(collectingId == source.id ? "采集中..." : "采集此源")
-                        .font(.caption.weight(.semibold))
+                if collectingId == source.id, let progress {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(progressLine(progress))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        ProgressView(value: progressFraction(progress))
+                            .tint(.blue)
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(collectingId != nil)
 
-                Button {
-                    logTarget = LogSheetTarget(id: source.id)
-                } label: {
-                    Label("采集日志", systemImage: "doc.text.magnifyingglass")
-                        .font(.caption.weight(.semibold))
+                if !isSelecting {
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await collect(source) }
+                        } label: {
+                            Text(collectingId == source.id ? "采集中..." : "采集此源")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(collectingId != nil || batchRunning)
+
+                        Button {
+                            logTarget = LogSheetTarget(id: source.id)
+                        } label: {
+                            Label("采集日志", systemImage: "doc.text.magnifyingglass")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Spacer()
             }
         }
         .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isSelecting {
+                toggleSelection(source.id)
+            }
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button {
                 logTarget = LogSheetTarget(id: source.id)
@@ -138,6 +231,22 @@ struct CustomSourcesView: View {
             }
             .tint(.blue)
         }
+    }
+
+    /// 批量采集时按源展示“第几页 / 已处理 / 入库 / 失败”。
+    private func progressLine(_ progress: ScrapeSourceProgress) -> String {
+        var parts: [String] = []
+        if progress.totalPages > 0 {
+            parts.append("第 \(max(1, progress.page))/\(progress.totalPages) 页")
+        }
+        if progress.totalItems > 0 {
+            parts.append("已处理 \(progress.processed)/\(progress.totalItems) 条")
+        }
+        parts.append("入库 \(progress.savedCount) 条")
+        if progress.failedCount > 0 {
+            parts.append("失败 \(progress.failedCount) 条")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func progressLine(_ progress: ScrapeProgress) -> String {
@@ -210,6 +319,45 @@ struct CustomSourcesView: View {
         poll.cancel()
         progress = nil
         collectingId = nil
+    }
+
+    private func toggleSelection(_ sourceId: String) {
+        if selectedIds.contains(sourceId) {
+            selectedIds.remove(sourceId)
+        } else {
+            selectedIds.insert(sourceId)
+        }
+    }
+
+    /// 批量采集：同站点分组串行、不同站点并行，进度区按源展示。
+    private func collectBatch() async {
+        let targets = sources.filter { selectedIds.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        batchRunning = true
+        progress = nil
+        let poll = Task {
+            while !Task.isCancelled {
+                if let snapshot = try? await api.fetchScrapeProgress() {
+                    progress = snapshot
+                }
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
+        }
+        do {
+            let res = try await api.runScrapeBatch(sourceIds: targets.map(\.id))
+            var message = "并行采集完成：\(res.succeeded)/\(res.sourceCount) 个源，入库 \(res.savedCount) 部"
+            if res.failed > 0 {
+                message += "，\(res.failed) 个源失败"
+            }
+            flash(message)
+            selectedIds.removeAll()
+            isSelecting = false
+        } catch {
+            flash(error.localizedDescription)
+        }
+        poll.cancel()
+        progress = nil
+        batchRunning = false
     }
 
     private func flash(_ message: String) {

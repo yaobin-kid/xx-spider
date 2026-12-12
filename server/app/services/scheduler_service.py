@@ -85,12 +85,25 @@ class ScrapeScheduler:
             return False
 
         source_id = str(raw.get("autoScrapeSourceId") or "").strip()
-        if not source_id:
-            # 没配置采集源（例如只有自定义源但尚未选择）时静默跳过，避免每天报错
-            return False
         pages = max(1, int(raw.get("autoScrapePages") or 5))
         self._running_scrape = True
         try:
+            if not source_id:
+                # 没指定单一采集源时，按站点分组并行采集全部已启用的自定义源
+                res = await self.movies.run_scrape_batch(
+                    [],
+                    pages=pages,
+                    fetch_details=True,
+                    skip_existing=True,
+                )
+                msg = (
+                    f"定时并行采集完成({res.get('sourceCount', 0)} 个源/"
+                    f"{res.get('groupCount', 0)} 个站点分组): 新增 {res.get('savedCount', 0)} 部，"
+                    f"跳过已入库 {res.get('skippedCount', 0)} 部"
+                )
+                self.network.record_auto_scrape_result(msg)
+                logger.info(msg)
+                return True
             res = await self.movies.run_scrape(
                 source_id=source_id,
                 action="list",
@@ -108,8 +121,9 @@ class ScrapeScheduler:
             logger.info(msg)
             return True
         except Exception as exc:
-            self.network.record_auto_scrape_result(f"定时采集失败({source_id}): {exc}")
-            logger.warning("定时采集失败 %s: %s", source_id, exc)
+            target = source_id or "全部启用源"
+            self.network.record_auto_scrape_result(f"定时采集失败({target}): {exc}")
+            logger.warning("定时采集失败 %s: %s", target, exc)
             return False
         finally:
             self._running_scrape = False

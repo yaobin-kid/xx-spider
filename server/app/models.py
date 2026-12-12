@@ -170,6 +170,8 @@ class NetworkSettingsPayload(BaseModel):
     autoScrapeTime: str = "03:00"
     autoScrapeSourceId: str = ""
     autoScrapePages: int = 5
+    # 批量采集时同时执行的站点分组数上限（同域名始终串行，不占额外并发）
+    scrapeConcurrency: int = 3
     lastAutoScrapeAt: str = ""
     lastAutoScrapeMessage: str = ""
 
@@ -193,6 +195,18 @@ class ScrapeRunRequest(BaseModel):
     page: int = 1
     pages: int | None = None
     externalId: str = ""
+    fetchDetails: bool = True
+    skipExisting: bool = True
+
+
+class ScrapeRunBatchRequest(BaseModel):
+    """批量采集：按站点根地址分组，同站串行、异站并行。"""
+
+    # 为空时采集全部已启用的自定义采集源
+    sourceIds: list[str] = Field(default_factory=list)
+    action: Literal["list", "detail"] = "list"
+    keyword: str = ""
+    pages: int | None = None
     fetchDetails: bool = True
     skipExisting: bool = True
 
@@ -449,6 +463,24 @@ class CustomScrapeLogsResponse(BaseModel):
     items: list[CustomScrapeLogOut] = Field(default_factory=list)
 
 
+class ScrapeSourceProgressOut(BaseModel):
+    """单个采集源的实时进度（批量并行采集时按源展示）。"""
+
+    sourceId: str = ""
+    sourceName: str = ""
+    running: bool = False
+    status: str = "idle"
+    page: int = 0
+    totalPages: int = 0
+    processed: int = 0
+    totalItems: int = 0
+    savedCount: int = 0
+    skippedCount: int = 0
+    failedCount: int = 0
+    currentTitle: str = ""
+    message: str = ""
+
+
 class ScrapeProgressOut(BaseModel):
     """采集实时进度快照：采集接口是阻塞调用，前端靠轮询它展示进度。"""
 
@@ -467,6 +499,27 @@ class ScrapeProgressOut(BaseModel):
     message: str = ""
     startedAt: str = ""
     finishedAt: str = ""
+    # 批量采集时：参与采集的源数量、已完成数量、站点分组数
+    sourceCount: int = 0
+    finishedCount: int = 0
+    groupCount: int = 0
+    # 按源拆分的进度，单源采集时只有一条
+    sources: list[ScrapeSourceProgressOut] = Field(default_factory=list)
+
+
+class ScrapeBatchResponse(BaseModel):
+    """批量并行采集结果：每个源一条明细。"""
+
+    sourceCount: int = 0
+    groupCount: int = 0
+    concurrency: int = 1
+    succeeded: int = 0
+    failed: int = 0
+    savedCount: int = 0
+    skippedCount: int = 0
+    failedCount: int = 0
+    message: str = ""
+    items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ScrapeFailureOut(BaseModel):

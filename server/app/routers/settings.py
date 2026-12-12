@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..deps import AppContainer, get_container, get_current_user
 from ..models import (
     NetworkTestRequest,
     PluginUpdatePayload,
     ScrapeProgressOut,
+    ScrapeRunBatchRequest,
     ScrapeRunRequest,
     UserInfo,
 )
@@ -92,15 +93,17 @@ def update_plugin(
 
 @router.get("/scrape/progress", response_model=ScrapeProgressOut)
 def get_scrape_progress(
+    sourceId: str | None = Query(default=None),
     _: UserInfo = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> ScrapeProgressOut:
     """采集实时进度：前端在采集执行期间轮询本接口展示进度条。
 
     采集接口本身是同步阻塞的，只有通过轮询这个进程内快照才能知道
-    “跑到了第几页 / 第几条”，否则只能干等结果。
+    “跑到了第几页 / 第几条”，否则只能干等结果。批量采集时聚合快照会带上
+    ``sources`` 明细；传 ``sourceId`` 可只取该源的进度。
     """
-    return ScrapeProgressOut(**container.movies.get_scrape_progress())
+    return ScrapeProgressOut(**container.movies.get_scrape_progress(sourceId))
 
 
 @router.post("/scrape/run")
@@ -125,3 +128,27 @@ async def run_scrape(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"采集执行失败: {exc}") from exc
+
+
+@router.post("/scrape/run-batch")
+async def run_scrape_batch(
+    payload: ScrapeRunBatchRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    """批量采集：同站点分组串行、不同站点并行，并发组数由设置控制。"""
+    try:
+        return await container.movies.run_scrape_batch(
+            payload.sourceIds,
+            action=payload.action,
+            keyword=payload.keyword,
+            pages=payload.pages,
+            fetch_details=payload.fetchDetails,
+            skip_existing=payload.skipExisting,
+        )
+    except PluginError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"批量采集失败: {exc}") from exc

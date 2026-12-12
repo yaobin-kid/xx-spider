@@ -35,6 +35,7 @@ from server.app.services.custom_scraper_service import (
     apply_page_to_url,
     extract_value,
 )
+from server.app.services.movie_service import site_group_key
 
 
 @pytest.fixture()
@@ -1065,3 +1066,66 @@ def test_gallery_render_click_selector(
     ]
     # 最终 DOM 一并返回，前台直接渲染对照
     assert "sample-waterfall" in body["html"]
+
+
+def test_site_group_key_normalizes_protocol_and_trailing_slash() -> None:
+    """站点分组键：去协议、去路径与末尾斜杠，只保留小写主机名。"""
+    assert site_group_key("http://www.test.com") == "www.test.com"
+    assert site_group_key("https://www.test.com") == "www.test.com"
+    assert site_group_key("https://www.test.com/") == "www.test.com"
+    assert site_group_key("  HTTPS://WWW.TEST.COM/list?page=2  ") == "www.test.com"
+    assert site_group_key("/relative/list/{page}") == ""
+    assert site_group_key("") == ""
+
+
+def test_batch_scrape_groups_same_site_and_runs_parallel_groups(test_client: TestClient) -> None:
+    """批量采集：同站点多个源归为一组串行，不同站点并行，结果按源汇总。"""
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+
+    def create(name: str, base_url: str) -> str:
+        definition = copy.deepcopy(DEFINITION)
+        definition["baseUrl"] = base_url
+        resp = test_client.post(
+            "/api/custom-sources",
+            json={"name": name, "enabled": True, "definition": definition},
+            headers=headers,
+        )
+        assert resp.status_code == 201, resp.text
+        return resp.json()["id"]
+
+    # 同一个域名的不同写法应归到同一组，另一个域名单独成组
+    same_a = create("同站A", "http://mock.local")
+    same_b = create("同站B", "https://mock.local/")
+    other = create("异站", "https://other.local/")
+
+    resp = test_client.post(
+        "/api/scrape/run-batch",
+        json={"sourceIds": [same_a, same_b, other], "pages": 1, "skipExisting": True},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["sourceCount"] == 3
+    assert body["groupCount"] == 2
+    assert body["succeeded"] == 3
+    assert body["savedCount"] == 3
+    assert {item["group"] for item in body["items"]} == {"mock.local", "other.local"}
+    assert [item["group"] for item in body["items"]].count("mock.local") == 2
+
+    # 按源查询进度：批量结束后各源快照仍可单独查看
+    progress = test_client.get(f"/api/scrape/progress?sourceId={same_a}", headers=headers).json()
+    assert progress["sourceId"] == same_a
+    assert progress["running"] is False
+    assert progress["status"] == "ok"
+    assert progress["savedCount"] == 1
+
+    aggregate = test_client.get("/api/scrape/progress", headers=headers).json()
+    assert aggregate["finishedCount"] == 3
+    assert len(aggregate["sources"]) == 3
+
+
+def test_batch_scrape_requires_enabled_sources(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    resp = test_client.post("/api/scrape/run-batch", json={}, headers=headers)
+    assert resp.status_code == 400

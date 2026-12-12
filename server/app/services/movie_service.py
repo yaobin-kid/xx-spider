@@ -13,7 +13,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from ..db import Database, utc_now_iso
 from ..models import (
@@ -37,6 +37,35 @@ logger = logging.getLogger(__name__)
 BTIH_RE = re.compile(r"xt=urn:btih:([A-Za-z0-9]{32,40})", re.IGNORECASE)
 # 新增数据标识窗口：只有最近 24 小时入库的才标 NEW（7 天会让几天前的旧数据一直闪 NEW）
 NEW_WINDOW = timedelta(hours=24)
+
+# 批量采集的站点分组并发上限（可被设置里的 scrapeConcurrency 覆盖）
+DEFAULT_SCRAPE_CONCURRENCY = 3
+MAX_SCRAPE_CONCURRENCY = 10
+
+
+def site_group_key(url: str) -> str:
+    """把采集地址归一成站点分组键，用于「同站串行、异站并行」。
+
+    去掉协议头、路径与末尾的 ``/``，仅保留小写主机名，因此
+    ``http://www.test.com``、``https://www.test.com/``、
+    ``https://www.test.com/list?page=1`` 都会归到 ``www.test.com``。
+    解析不出主机名时返回空串，由调用方退化为按采集源 ID 单独分组。
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"//{raw}"
+    try:
+        host = (urlsplit(raw).hostname or "").strip(".")
+    except ValueError:
+        host = ""
+    if not host:
+        # urlsplit 解析失败时退化为手工截断：去掉协议头，取第一个 / 之前的部分
+        host = raw.split("://")[-1].split("/")[0].split("?")[0].split("#")[0].split("@")[-1]
+        host = host.split(":")[0].strip(".")
+    return host.lower()
+
 
 # 封面按需拉取的控制：短超时、少重试、限制并发，并对失败做短期缓存，
 # 避免大量失效封面把连接和事件循环拖住（表现为其它接口卡顿、刷屏 502）。
@@ -158,9 +187,15 @@ class MovieService:
         self.network = network
         self.plugins = plugins
         self.custom = custom
-        self._scraping = False
+        # 正在采集的源集合：同源互斥，不同源允许并行（批量采集按域名分组）
+        self._running_sources: set[str] = set()
+        self._batch_running = False
         # 采集进度快照：采集接口是同步阻塞的，前端靠轮询这个快照展示“跑到哪了”
         self._scrape_progress: dict[str, Any] = {}
+        # 按源拆分的进度快照与展示名，批量并行时各源各自更新
+        self._source_progress: dict[str, dict[str, Any]] = {}
+        self._source_names: dict[str, str] = {}
+        self._parallel_meta: dict[str, int] = {}
         self._cover_sem = asyncio.Semaphore(COVER_CONCURRENCY)
         self._cover_fail: dict[int, float] = {}
 
@@ -949,17 +984,25 @@ class MovieService:
             )
         return html
 
-    async def run_scrape(self, **kwargs: Any) -> dict[str, Any]:
-        """Run a scraper with a global guard preventing overlapping scrape jobs."""
-        if self._scraping:
-            raise RuntimeError("已有采集任务正在执行，请稍后再试")
-        self._scraping = True
-        source_id = str(kwargs.get("source_id") or "")
-        started_at = utc_now_iso()
-        self._scrape_progress = {
-            "running": True,
+    def _source_display_name(self, source_id: str) -> str:
+        """采集源展示名：自定义源取用户配置的名字，插件源直接用 ID。"""
+        if not source_id.startswith("custom_"):
+            return source_id
+        cached = self._source_names.get(source_id)
+        if cached:
+            return cached
+        source = self.custom.get_source(source_id)
+        name = str((source or {}).get("name") or source_id)
+        self._source_names[source_id] = name
+        return name
+
+    @staticmethod
+    def _new_progress(source_id: str, source_name: str = "") -> dict[str, Any]:
+        return {
+            "running": False,
             "sourceId": source_id,
-            "status": "running",
+            "sourceName": source_name,
+            "status": "idle",
             "page": 0,
             "totalPages": 0,
             "processed": 0,
@@ -968,15 +1011,39 @@ class MovieService:
             "skippedCount": 0,
             "failedCount": 0,
             "currentTitle": "",
-            "message": "正在启动采集…",
-            "startedAt": started_at,
+            "message": "",
+            "startedAt": "",
             "finishedAt": "",
         }
+
+    async def run_scrape(self, **kwargs: Any) -> dict[str, Any]:
+        """Run a scraper. 同源互斥；不同源可并行（批量采集按站点分组调度）。"""
+        from_batch = bool(kwargs.pop("_from_batch", False))
+        if self._batch_running and not from_batch:
+            raise RuntimeError("批量采集正在执行，请稍后再试")
+        source_id = str(kwargs.get("source_id") or "")
+        if source_id in self._running_sources:
+            raise RuntimeError("该采集源正在采集，请稍后再试")
+        if not self._running_sources and not self._batch_running:
+            # 新一轮采集从干净状态开始，避免把上一次的源快照混进聚合进度
+            self._source_progress.clear()
+            self._parallel_meta = {}
+        self._running_sources.add(source_id)
+        started_at = utc_now_iso()
+        self._source_progress[source_id] = {
+            **self._new_progress(source_id, self._source_display_name(source_id)),
+            "running": True,
+            "status": "running",
+            "message": "正在启动采集…",
+            "startedAt": started_at,
+        }
+        self._sync_aggregate()
         try:
             result = await self._run_scrape_impl(**kwargs)
         except Exception as exc:
             self._record_scrape_log(source_id, started_at, status="error", message=str(exc))
             self._update_progress(
+                source_id,
                 running=False,
                 status="error",
                 finishedAt=utc_now_iso(),
@@ -984,9 +1051,10 @@ class MovieService:
             )
             raise
         finally:
-            self._scraping = False
+            self._running_sources.discard(source_id)
         self._record_scrape_log(source_id, started_at, status="ok", result=result)
         self._update_progress(
+            source_id,
             running=False,
             status="ok",
             finishedAt=utc_now_iso(),
@@ -997,34 +1065,273 @@ class MovieService:
         )
         return result
 
-    def _update_progress(self, **fields: Any) -> None:
-        """更新采集进度快照（增量覆盖，未传的字段保持原值）。"""
-        progress = getattr(self, "_scrape_progress", None)
-        if not isinstance(progress, dict):
-            self._scrape_progress = {}
-            progress = self._scrape_progress
-        progress.update(fields)
+    async def run_scrape_batch(
+        self,
+        source_ids: list[str] | None = None,
+        *,
+        action: str = "list",
+        keyword: str = "",
+        pages: int | None = None,
+        fetch_details: bool = True,
+        skip_existing: bool = True,
+    ) -> dict[str, Any]:
+        """批量采集：按站点根地址分组，同站点串行、不同站点并行。
 
-    def get_scrape_progress(self) -> dict[str, Any]:
-        """返回当前（或最近一次）采集任务的进度快照，供前端轮询展示。"""
+        ``source_ids`` 为空时取全部已启用的自定义采集源。并行组数由设置里的
+        ``scrapeConcurrency`` 限制，避免一次把所有站点都打满。
+        """
+        if self._batch_running:
+            raise RuntimeError("已有批量采集任务正在执行，请稍后再试")
+        ids = self._resolve_batch_source_ids(source_ids or [])
+        if not ids:
+            raise ValueError("没有可采集的源，请先创建并启用自定义采集源")
+        busy = [sid for sid in ids if sid in self._running_sources]
+        if busy:
+            raise RuntimeError(f"采集源 {busy[0]} 正在采集，请稍后再试")
+
+        groups = self._group_sources_by_site(ids)
+        concurrency = self._scrape_concurrency()
+        self._batch_running = True
+        self._source_progress.clear()
+        self._parallel_meta = {"groupCount": len(groups)}
+        self._scrape_progress = {
+            **self._new_progress(""),
+            "running": True,
+            "status": "running",
+            "sourceCount": len(ids),
+            "groupCount": len(groups),
+            "message": f"准备并行采集 {len(ids)} 个源（{len(groups)} 个站点分组，并发 {concurrency}）",
+            "startedAt": utc_now_iso(),
+        }
+
+        sem = asyncio.Semaphore(concurrency)
+        results: list[dict[str, Any]] = []
+
+        def collect(item: dict[str, Any]) -> None:
+            results.append(item)
+
+        try:
+            await asyncio.gather(
+                *(
+                    self._run_source_group(
+                        group_key,
+                        group_ids,
+                        sem,
+                        action=action,
+                        keyword=keyword,
+                        pages=pages,
+                        fetch_details=fetch_details,
+                        skip_existing=skip_existing,
+                        on_result=collect,
+                    )
+                    for group_key, group_ids in groups.items()
+                )
+            )
+        finally:
+            self._batch_running = False
+
+        succeeded = len([r for r in results if r.get("ok")])
+        failed = len(results) - succeeded
+        saved = sum(int(r.get("savedCount") or 0) for r in results)
+        skipped = sum(int(r.get("skippedCount") or 0) for r in results)
+        failed_items = sum(int(r.get("failedCount") or 0) for r in results)
+        message = (
+            f"并行采集完成：{len(results)}/{len(ids)} 个源（{len(groups)} 个站点分组，并发 {concurrency}），"
+            f"入库 {saved} 条，跳过 {skipped} 条"
+        )
+        if failed:
+            message += f"，{failed} 个源采集失败"
+        self._sync_aggregate()
+        return {
+            "sourceCount": len(ids),
+            "groupCount": len(groups),
+            "concurrency": concurrency,
+            "succeeded": succeeded,
+            "failed": failed,
+            "savedCount": saved,
+            "skippedCount": skipped,
+            "failedCount": failed_items,
+            "message": message,
+            "items": results,
+        }
+
+    async def _run_source_group(
+        self,
+        group_key: str,
+        source_ids: list[str],
+        sem: asyncio.Semaphore,
+        *,
+        action: str,
+        keyword: str,
+        pages: int | None,
+        fetch_details: bool,
+        skip_existing: bool,
+        on_result: Any,
+    ) -> None:
+        """同站点分组内的源串行执行，组间并行度由信号量控制。"""
+        async with sem:
+            for sid in source_ids:
+                item: dict[str, Any] = {
+                    "sourceId": sid,
+                    "sourceName": self._source_display_name(sid),
+                    "group": group_key,
+                }
+                try:
+                    res = await self.run_scrape(
+                        source_id=sid,
+                        action=action,
+                        keyword=keyword,
+                        page=1,
+                        pages=pages,
+                        fetch_details=fetch_details,
+                        skip_existing=skip_existing,
+                        _from_batch=True,
+                    )
+                    item.update(
+                        ok=True,
+                        savedCount=int(res.get("savedCount") or 0),
+                        skippedCount=int(res.get("skippedCount") or 0),
+                        failedCount=int(res.get("detailFailedCount") or 0),
+                        noMagnetSkipped=int(res.get("noMagnetSkipped") or 0),
+                        message=str(res.get("message") or ""),
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单源失败不影响其他分组
+                    item.update(ok=False, savedCount=0, skippedCount=0, failedCount=0, error=str(exc),
+                                message=f"采集失败：{exc}")
+                on_result(item)
+
+    def _resolve_batch_source_ids(self, source_ids: list[str]) -> list[str]:
+        """批量采集的源列表：显式传入优先，否则取全部已启用的自定义源。"""
+        wanted = [str(sid).strip() for sid in source_ids if str(sid).strip()]
+        if not wanted:
+            wanted = [str(s.get("id") or "") for s in self.custom.list_source_summaries()]
+        resolved: list[str] = []
+        for sid in wanted:
+            if sid and sid not in resolved:
+                resolved.append(sid)
+        return resolved
+
+    def _source_site_key(self, source_id: str) -> str:
+        """取采集源的站点分组键：优先 baseUrl，其次列表地址，兜底用源 ID。"""
+        try:
+            definition = self.custom.ensure_definition(source_id)
+        except ValueError:
+            return source_id
+        for candidate in (
+            definition.baseUrl,
+            definition.list.urlTemplate,
+            definition.list.firstPageUrl,
+        ):
+            key = site_group_key(candidate)
+            if key:
+                return key
+        return source_id
+
+    def _group_sources_by_site(self, source_ids: list[str]) -> dict[str, list[str]]:
+        groups: dict[str, list[str]] = {}
+        for sid in source_ids:
+            groups.setdefault(self._source_site_key(sid), []).append(sid)
+        return groups
+
+    def _scrape_concurrency(self) -> int:
+        """读取设置里的并行组数上限（1~10，默认 3）。"""
+        try:
+            value = int(self.network.get_raw_settings().get("scrapeConcurrency") or DEFAULT_SCRAPE_CONCURRENCY)
+        except (TypeError, ValueError):
+            value = DEFAULT_SCRAPE_CONCURRENCY
+        return max(1, min(value, MAX_SCRAPE_CONCURRENCY))
+
+    def _update_progress(self, source_id: str = "", **fields: Any) -> None:
+        """更新采集进度：按源保存快照，再同步一份聚合快照给前端轮询。"""
+        if not source_id:
+            self._scrape_progress.update(fields)
+            return
+        snapshot = self._source_progress.setdefault(
+            source_id, self._new_progress(source_id, self._source_display_name(source_id))
+        )
+        snapshot.update(fields)
+        self._sync_aggregate()
+
+    def _sync_aggregate(self) -> None:
+        self._scrape_progress = self._aggregate_progress()
+
+    def _aggregate_progress(self) -> dict[str, Any]:
+        """把各源快照聚合成单条进度：只有一个源时与原单源行为完全一致。"""
+        snapshots = [dict(s) for s in self._source_progress.values()]
+        if not snapshots:
+            return {}
+        running = [s for s in snapshots if s.get("running")]
+        finished_count = len(snapshots) - len(running)
+        if len(snapshots) == 1:
+            aggregate: dict[str, Any] = snapshots[0]
+        else:
+            aggregate = {
+                "running": bool(running),
+                "sourceId": "",
+                "sourceName": "",
+                "status": "running" if running else str(snapshots[-1].get("status") or "idle"),
+                "page": max(int(s.get("page") or 0) for s in snapshots),
+                "totalPages": max(int(s.get("totalPages") or 0) for s in snapshots),
+                "processed": sum(int(s.get("processed") or 0) for s in snapshots),
+                "totalItems": sum(int(s.get("totalItems") or 0) for s in snapshots),
+                "savedCount": sum(int(s.get("savedCount") or 0) for s in snapshots),
+                "skippedCount": sum(int(s.get("skippedCount") or 0) for s in snapshots),
+                "failedCount": sum(int(s.get("failedCount") or 0) for s in snapshots),
+                "currentTitle": "",
+                "message": "",
+                "startedAt": min((str(s.get("startedAt") or "") for s in snapshots), default=""),
+                "finishedAt": (
+                    "" if running else max((str(s.get("finishedAt") or "") for s in snapshots), default="")
+                ),
+            }
+        group_count = int(self._parallel_meta.get("groupCount") or 0)
+        aggregate["sourceCount"] = len(snapshots)
+        aggregate["finishedCount"] = finished_count
+        aggregate["groupCount"] = group_count
+        if len(snapshots) > 1:
+            aggregate["message"] = (
+                f"并行采集 {len(snapshots)} 个源"
+                + (f"（{group_count} 个站点分组）" if group_count else "")
+                + f"：进行中 {len(running)} 个，已完成 {finished_count} 个"
+            )
+        aggregate["sources"] = [
+            {
+                "sourceId": s.get("sourceId", ""),
+                "sourceName": s.get("sourceName", ""),
+                "running": bool(s.get("running")),
+                "status": s.get("status", "idle"),
+                "page": int(s.get("page") or 0),
+                "totalPages": int(s.get("totalPages") or 0),
+                "processed": int(s.get("processed") or 0),
+                "totalItems": int(s.get("totalItems") or 0),
+                "savedCount": int(s.get("savedCount") or 0),
+                "skippedCount": int(s.get("skippedCount") or 0),
+                "failedCount": int(s.get("failedCount") or 0),
+                "currentTitle": s.get("currentTitle", ""),
+                "message": s.get("message", ""),
+            }
+            for s in snapshots
+        ]
+        return aggregate
+
+    def get_scrape_progress(self, source_id: str | None = None) -> dict[str, Any]:
+        """返回采集进度快照；传 source_id 时只返回该源的进度。"""
+        if source_id:
+            snapshot = self._source_progress.get(source_id)
+            if snapshot:
+                return dict(snapshot)
         progress = getattr(self, "_scrape_progress", None)
         if not isinstance(progress, dict) or not progress:
-            return {
-                "running": False,
-                "sourceId": "",
-                "status": "idle",
-                "page": 0,
-                "totalPages": 0,
-                "processed": 0,
-                "totalItems": 0,
-                "savedCount": 0,
-                "skippedCount": 0,
-                "failedCount": 0,
-                "currentTitle": "",
-                "message": "当前没有采集任务",
-                "startedAt": "",
-                "finishedAt": "",
-            }
+            empty = self._new_progress("")
+            empty.update(
+                status="idle",
+                message="当前没有采集任务",
+                sourceCount=0,
+                finishedCount=0,
+                groupCount=0,
+                sources=[],
+            )
+            return empty
         return dict(progress)
 
     def _record_scrape_log(
@@ -1227,8 +1534,10 @@ class MovieService:
         """只重试失败队列里的条目：重新补抓详情 → 尝试入库 → 成功则移出队列。"""
         if not source_id.startswith("custom_"):
             raise ValueError("仅自定义采集源支持失败重试")
-        if self._scraping:
-            raise RuntimeError("已有采集任务正在执行，请稍后再试")
+        if source_id in self._running_sources:
+            raise RuntimeError("该采集源正在采集，请稍后再试")
+        if self._batch_running:
+            raise RuntimeError("批量采集正在执行，请稍后再试")
 
         failures = self.list_scrape_failures(source_id, limit=limit)
         if not failures:
@@ -1242,24 +1551,22 @@ class MovieService:
                 "logs": [],
             }
 
-        self._scraping = True
+        if not self._running_sources and not self._batch_running:
+            self._source_progress.clear()
+            self._parallel_meta = {}
+        self._running_sources.add(source_id)
         started_at = utc_now_iso()
-        self._scrape_progress = {
+        self._source_progress[source_id] = {
+            **self._new_progress(source_id, self._source_display_name(source_id)),
             "running": True,
-            "sourceId": source_id,
             "status": "running",
             "page": 1,
             "totalPages": 1,
-            "processed": 0,
             "totalItems": len(failures),
-            "savedCount": 0,
-            "skippedCount": 0,
-            "failedCount": 0,
-            "currentTitle": "",
             "message": f"准备重试 {len(failures)} 条失败条目",
             "startedAt": started_at,
-            "finishedAt": "",
         }
+        self._sync_aggregate()
         logs: list[str] = []
         saved = 0
         failed = 0
@@ -1281,6 +1588,7 @@ class MovieService:
                 label = str(row.get("title") or ext_id or "未知影片")
                 tag = f"[{idx}/{total}]"
                 self._update_progress(
+                    source_id,
                     processed=idx,
                     currentTitle=label,
                     message=f"{tag} 重试 {label}",
@@ -1342,9 +1650,9 @@ class MovieService:
                     add_log(f"{tag} {label}：重试失败 - {exc}")
                     self._record_scrape_failure(source_id, item, f"重试失败：{exc}")
                 finally:
-                    self._update_progress(savedCount=saved, failedCount=failed)
+                    self._update_progress(source_id, savedCount=saved, failedCount=failed)
         finally:
-            self._scraping = False
+            self._running_sources.discard(source_id)
 
         message = f"失败重试结束：成功 {saved} 条"
         if failed:
@@ -1352,6 +1660,7 @@ class MovieService:
         if resolved:
             message += f"，移出队列 {resolved} 条"
         self._update_progress(
+            source_id,
             running=False,
             status="ok",
             finishedAt=utc_now_iso(),
@@ -1431,7 +1740,7 @@ class MovieService:
         else:
             selected_pages = pages if pages is not None else default_pages
             total_pages = max(1, min(int(selected_pages), 20))
-        self._update_progress(totalPages=total_pages, message=f"准备采集 {total_pages} 页")
+        self._update_progress(source_id, totalPages=total_pages, message=f"准备采集 {total_pages} 页")
 
         effective_skip = (
             bool(raw_cfg.get("skipExisting", True))
@@ -1470,6 +1779,7 @@ class MovieService:
                 tag = f"第 {page_no}/{total_pages} 页 [{index}/{page_total}]"
                 processed_items += 1
                 self._update_progress(
+                    source_id,
                     page=page_no,
                     totalItems=page_total,
                     processed=processed_items,
@@ -1576,6 +1886,7 @@ class MovieService:
                     self._record_scrape_failure(source_id, item, f"入库失败：{exc}")
                 finally:
                     self._update_progress(
+                        source_id,
                         savedCount=len(saved_ids),
                         skippedCount=skipped_count,
                         failedCount=detail_failures,
@@ -1585,6 +1896,7 @@ class MovieService:
             last_page = cur_page
             add_log(f"第 {cur_page}/{total_pages} 页：开始抓取")
             self._update_progress(
+                source_id,
                 page=cur_page,
                 totalPages=total_pages,
                 totalItems=0,
@@ -1620,6 +1932,7 @@ class MovieService:
             list_item_count += len(items)
             last_has_more = bool(res.get("hasMore", False))
             self._update_progress(
+                source_id,
                 totalItems=len(items),
                 message=f"第 {cur_page}/{total_pages} 页解析到 {len(items)} 条",
             )

@@ -150,6 +150,35 @@ struct ScrapeRunResponse: Codable {
     let detailFailedCount: Int?
 }
 
+/// 批量并行采集：单个采集源的执行结果
+struct ScrapeBatchItem: Codable, Identifiable {
+    let sourceId: String
+    let sourceName: String
+    let group: String
+    let ok: Bool
+    let savedCount: Int?
+    let skippedCount: Int?
+    let failedCount: Int?
+    let message: String?
+    let error: String?
+
+    var id: String { sourceId }
+}
+
+/// 批量并行采集结果：同站点分组串行、不同站点并行
+struct ScrapeBatchResponse: Codable {
+    let sourceCount: Int
+    let groupCount: Int
+    let concurrency: Int
+    let succeeded: Int
+    let failed: Int
+    let savedCount: Int
+    let skippedCount: Int
+    let failedCount: Int
+    let message: String
+    let items: [ScrapeBatchItem]
+}
+
 /// 自定义采集源的一次采集日志（后端每个源只保留最近 50 条）
 struct CustomScrapeLog: Codable, Identifiable {
     let id: Int
@@ -173,6 +202,24 @@ struct CustomScrapeLogsResponse: Codable {
 }
 
 /// 采集实时进度：采集接口是阻塞调用，客户端靠轮询这个快照展示进度。
+struct ScrapeSourceProgress: Codable, Identifiable {
+    let sourceId: String
+    let sourceName: String
+    let running: Bool
+    let status: String
+    let page: Int
+    let totalPages: Int
+    let processed: Int
+    let totalItems: Int
+    let savedCount: Int
+    let skippedCount: Int
+    let failedCount: Int
+    let currentTitle: String
+    let message: String
+
+    var id: String { sourceId }
+}
+
 struct ScrapeProgress: Codable {
     let running: Bool
     let sourceId: String
@@ -188,6 +235,11 @@ struct ScrapeProgress: Codable {
     let message: String
     let startedAt: String
     let finishedAt: String
+    // 批量采集时：源数量、已完成数量、站点分组数，以及按源拆分的进度
+    let sourceCount: Int?
+    let finishedCount: Int?
+    let groupCount: Int?
+    let sources: [ScrapeSourceProgress]?
 }
 
 /// 采集失败条目：详情补抓或入库失败时记录，可单独重试。

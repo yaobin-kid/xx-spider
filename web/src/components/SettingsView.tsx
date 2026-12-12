@@ -13,6 +13,7 @@ import {
   listScrapeFailures,
   retryScrapeFailures,
   runScrape,
+  runScrapeBatch,
   testFlareSolverrConnection,
   testProxyConnection,
   updateCustomSource,
@@ -135,6 +136,9 @@ export function SettingsView({ onToast }: Props) {
   const [failureCounts, setFailureCounts] = useState<Record<string, number>>({});
   const [failures, setFailures] = useState<ScrapeFailure[]>([]);
   const [retrying, setRetrying] = useState(false);
+  // 批量采集：勾选多个采集源后按站点分组并行（同站点仍串行）
+  const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>([]);
+  const [batchRunning, setBatchRunning] = useState(false);
   const progressTimerRef = useRef<number | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -484,6 +488,53 @@ export function SettingsView({ onToast }: Props) {
     }
   };
 
+  const toggleSourceSelected = (sourceId: string) => {
+    setSelectedSourceIds((ids) =>
+      ids.includes(sourceId) ? ids.filter((id) => id !== sourceId) : [...ids, sourceId]
+    );
+  };
+
+  /** 批量采集：同站点分组串行、不同站点并行，并发组数由后端设置控制。 */
+  const handleCollectSelected = async () => {
+    const targets = customSources.filter((s) => selectedSourceIds.includes(s.id));
+    if (targets.length === 0) {
+      onToast("请先勾选要采集的采集源");
+      return;
+    }
+    setBatchRunning(true);
+    setCollectResult(null);
+    setProgress(null);
+    startProgressPolling();
+    try {
+      // 不传 pages：让每个源按自己配置的「单次最多页数」执行
+      const res = await runScrapeBatch({
+        sourceIds: targets.map((s) => s.id),
+        skipExisting: true,
+      });
+      onToast(res.message);
+      setCollectResult({
+        name: `${targets.length} 个采集源（${res.groupCount} 个站点分组）`,
+        message: res.message,
+        logs: res.items.map(
+          (item) =>
+            `${item.sourceName || item.sourceId} [${item.group}]：` +
+            (item.ok
+              ? `入库 ${item.savedCount} 条，跳过 ${item.skippedCount} 条`
+              : item.error || "采集失败")
+        ),
+      });
+      await loadFailureCounts(customSources);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "批量采集失败";
+      onToast(msg);
+      setCollectResult({ name: "批量采集", message: msg, logs: [] });
+    } finally {
+      stopProgressPolling();
+      setProgress(null);
+      setBatchRunning(false);
+    }
+  };
+
   const handleExportSources = (sources: CustomSource[]) => {
     if (sources.length === 0) {
       onToast("没有可导出的采集源");
@@ -620,7 +671,7 @@ export function SettingsView({ onToast }: Props) {
   const downloaderPlugins = plugins.filter((p) => p.kind === "downloader");
   const enabledDownloaders = downloaderPlugins.filter((p) => p.enabled);
   const enabledScrapers = scraperPlugins.filter((p) => p.enabled);
-  const collectBusy = Boolean(collectingId) || retrying;
+  const collectBusy = Boolean(collectingId) || retrying || batchRunning;
   const progressPercent =
     progress && progress.totalItems > 0
       ? Math.min(100, Math.round((progress.processed / progress.totalItems) * 100))
@@ -697,6 +748,30 @@ export function SettingsView({ onToast }: Props) {
               >
                 导出全部
               </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                disabled={customSources.length === 0 || batchRunning}
+                onClick={() =>
+                  setSelectedSourceIds(
+                    selectedSourceIds.length === customSources.length
+                      ? []
+                      : customSources.map((s) => s.id)
+                  )
+                }
+              >
+                {customSources.length > 0 && selectedSourceIds.length === customSources.length
+                  ? "取消全选"
+                  : "全选"}
+              </button>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={selectedSourceIds.length === 0 || batchRunning}
+                onClick={handleCollectSelected}
+              >
+                {batchRunning
+                  ? "并行采集中..."
+                  : `并行采集选中（${selectedSourceIds.length}）`}
+              </button>
               <input
                 ref={importInputRef}
                 type="file"
@@ -727,6 +802,38 @@ export function SettingsView({ onToast }: Props) {
                   {progress?.currentTitle ? `当前：${progress.currentTitle} · ` : ""}
                   入库 {progress?.savedCount ?? 0} 条 · 失败 {progress?.failedCount ?? 0} 条
                 </p>
+                {progress?.sources && progress.sources.length > 1 && (
+                  <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
+                    {progress.sources.map((item) => (
+                      <div
+                        key={item.sourceId}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 10,
+                          fontSize: 12,
+                        }}
+                      >
+                        <span
+                          style={{
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          [{item.running ? "进行中" : item.status === "ok" ? "完成" : "失败"}]{" "}
+                          {item.sourceName || item.sourceId}
+                        </span>
+                        <span style={{ color: "var(--muted)", whiteSpace: "nowrap" }}>
+                          {item.totalPages > 0
+                            ? `${Math.max(1, item.page)}/${item.totalPages} 页 · `
+                            : ""}
+                          入库 {item.savedCount} · 失败 {item.failedCount}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -738,6 +845,14 @@ export function SettingsView({ onToast }: Props) {
               customSources.map((source) => (
                 <div key={source.id} className="source-row">
                   <div>
+                    <input
+                      type="checkbox"
+                      style={{ width: "auto", marginRight: 8 }}
+                      checked={selectedSourceIds.includes(source.id)}
+                      disabled={batchRunning}
+                      onChange={() => toggleSourceSelected(source.id)}
+                      aria-label={`选择采集源 ${source.name}`}
+                    />
                     <strong>{source.name}</strong>
                     <span className="tag-chip" style={{ marginLeft: 8 }}>
                       {source.enabled ? "已启用" : "已禁用"}
@@ -755,7 +870,7 @@ export function SettingsView({ onToast }: Props) {
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     <button
                       className="btn btn-secondary btn-sm"
-                      disabled={collectingId === source.id || retrying}
+                      disabled={collectingId === source.id || retrying || batchRunning}
                       onClick={() => handleCollectCustom(source)}
                     >
                       {collectingId === source.id ? "采集中..." : "采集此源"}
@@ -763,7 +878,7 @@ export function SettingsView({ onToast }: Props) {
                     {(failureCounts[source.id] ?? 0) > 0 && (
                       <button
                         className="btn btn-primary btn-sm"
-                        disabled={retrying || collectingId === source.id}
+                        disabled={retrying || collectingId === source.id || batchRunning}
                         onClick={() => handleRetryFailures(source)}
                       >
                         {retrying ? "重试中..." : `重试失败 ${failureCounts[source.id]} 条`}
@@ -864,12 +979,12 @@ export function SettingsView({ onToast }: Props) {
                 />
               </div>
               <div className="field">
-                <label>定时采集源（仅显示已启用）</label>
+                <label>定时采集源</label>
                 <select
                   value={net.autoScrapeSourceId}
                   onChange={(e) => setNet({ ...net, autoScrapeSourceId: e.target.value })}
                 >
-                  {net.autoScrapeSourceId === "" && <option value="">（未选择，不会自动采集）</option>}
+                  <option value="">全部启用源（按站点分组并行）</option>
                   {enabledScrapers.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.manifest.name}
@@ -898,6 +1013,21 @@ export function SettingsView({ onToast }: Props) {
                   value={net.autoScrapePages}
                   onChange={(e) => setNet({ ...net, autoScrapePages: Number(e.target.value) || 5 })}
                 />
+              </div>
+              <div className="field">
+                <label>并行采集并发数（站点分组同时执行上限）</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={net.scrapeConcurrency}
+                  onChange={(e) =>
+                    setNet({ ...net, scrapeConcurrency: Number(e.target.value) || 3 })
+                  }
+                />
+                <span style={{ fontSize: 11, color: "var(--muted)" }}>
+                  同域名下的多个源始终串行，不同域名才并行
+                </span>
               </div>
             </div>
             {net.lastAutoScrapeMessage && (
