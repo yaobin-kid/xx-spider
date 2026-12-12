@@ -426,6 +426,24 @@ export function retryScrapeFailures(sourceId: string): Promise<ScrapeRetryResult
   );
 }
 
+/** 放弃单条失败条目：移出队列并写入墓碑，后续采集/重试都不再处理。 */
+export function abandonScrapeFailure(
+  sourceId: string,
+  externalId: string,
+): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(
+    `/api/custom-sources/${sourceId}/failures/${encodeURIComponent(externalId)}`,
+    { method: "DELETE" },
+  );
+}
+
+/** 全部放弃失败条目（默认同时写墓碑，避免下次采集又回到队列）。 */
+export function abandonAllScrapeFailures(sourceId: string): Promise<{ abandoned: number }> {
+  return request<{ abandoned: number }>(`/api/custom-sources/${sourceId}/failures`, {
+    method: "DELETE",
+  });
+}
+
 /** 规则自检：保存/测试前先跑一遍静态检查。 */
 export function lintCustomSource(definition: CustomDefinition): Promise<CustomLintResult> {
   return request<CustomLintResult>("/api/custom-sources/lint", {

@@ -358,6 +358,29 @@ final class APIClient: ObservableObject {
         )
     }
 
+    /// 放弃单条失败条目：移出队列并加入墓碑，后续采集/重试都不再处理。
+    func abandonScrapeFailure(sourceId: String, externalId: String) async throws {
+        let encoded = externalId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? externalId
+        let req = try makeRequest(
+            path: "/api/custom-sources/\(sourceId)/failures/\(encoded)",
+            method: "DELETE"
+        )
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp, data: data)
+    }
+
+    /// 全部放弃失败条目（同时写墓碑，避免下次采集又回到队列）。
+    func abandonAllScrapeFailures(sourceId: String) async throws -> Int {
+        let req = try makeRequest(
+            path: "/api/custom-sources/\(sourceId)/failures",
+            method: "DELETE"
+        )
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp, data: data)
+        struct AbandonResult: Decodable { let abandoned: Int }
+        return try JSONDecoder().decode(AbandonResult.self, from: data).abandoned
+    }
+
     /// 采集源列表（设置页的采集源管理用）
     func fetchCustomSources(forceRefresh: Bool = false) async throws -> [CustomSourceItem] {
         let resp: CustomSourcesResponse = try await requestJSON(

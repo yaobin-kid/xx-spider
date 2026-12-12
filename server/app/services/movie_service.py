@@ -1659,6 +1659,59 @@ class MovieService:
             for r in rows
         ]
 
+    def abandon_scrape_failure(self, source_id: str, external_id: str) -> bool:
+        """放弃单条失败条目：移出失败队列并写入墓碑，后续采集与重试都不再处理。"""
+        if not source_id.startswith("custom_") or not external_id:
+            return False
+        with self.db.session() as conn:
+            row = conn.execute(
+                "SELECT title FROM scrape_failures WHERE source_id = ? AND external_id = ?",
+                (source_id, external_id),
+            ).fetchone()
+            if not row:
+                return False
+            conn.execute(
+                "DELETE FROM scrape_failures WHERE source_id = ? AND external_id = ?",
+                (source_id, external_id),
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO deleted_movies (source_id, external_id, title, deleted_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (source_id, external_id, row["title"] or "", utc_now_iso()),
+            )
+        return True
+
+    def abandon_all_scrape_failures(self, source_id: str, *, tombstone: bool = True) -> int:
+        """全部放弃未解决的失败条目，默认同时写墓碑，避免下次采集又被塞回队列。"""
+        if not source_id.startswith("custom_"):
+            return 0
+        with self.db.session() as conn:
+            rows = conn.execute(
+                """
+                SELECT external_id, title FROM scrape_failures
+                WHERE source_id = ? AND resolved = 0
+                """,
+                (source_id,),
+            ).fetchall()
+            if not rows:
+                return 0
+            conn.execute(
+                "DELETE FROM scrape_failures WHERE source_id = ? AND resolved = 0",
+                (source_id,),
+            )
+            if tombstone:
+                now = utc_now_iso()
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO deleted_movies (source_id, external_id, title, deleted_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    [(source_id, r["external_id"], r["title"] or "", now) for r in rows],
+                )
+        return len(rows)
+
     async def retry_scrape_failures(self, source_id: str, *, limit: int = 100) -> dict[str, Any]:
         """只重试失败队列里的条目；与同站点的采集任务严格串行。"""
         if not source_id.startswith("custom_"):

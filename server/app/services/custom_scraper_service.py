@@ -466,7 +466,45 @@ class CustomScraperService:
     def list_sources(self) -> list[dict[str, Any]]:
         with self.db.session() as conn:
             rows = conn.execute("SELECT * FROM custom_sources ORDER BY created_at DESC").fetchall()
-        return [self._row_to_source(r) for r in rows]
+        items = [self._row_to_source(r) for r in rows]
+        last_logs = self._last_scrape_map()
+        for item in items:
+            item["lastScrape"] = last_logs.get(item["id"])
+        return items
+
+    def _last_scrape_map(self) -> dict[str, dict[str, Any]]:
+        """每个采集源最近一次采集的统计，直接挂在采集源列表上，不用点开日志。"""
+        try:
+            with self.db.session() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT l.* FROM custom_scrape_logs l
+                    JOIN (
+                        SELECT source_id, MAX(id) AS max_id
+                        FROM custom_scrape_logs
+                        GROUP BY source_id
+                    ) t ON l.id = t.max_id
+                    """
+                ).fetchall()
+        except Exception as exc:  # noqa: BLE001 - 统计失败不影响采集源列表
+            logger.warning("读取最近采集统计失败: %s", exc)
+            return {}
+        return {
+            r["source_id"]: {
+                "id": int(r["id"]),
+                "startedAt": r["started_at"],
+                "finishedAt": r["finished_at"],
+                "status": r["status"],
+                "listItemCount": int(r["list_item_count"] or 0),
+                "savedCount": int(r["saved_count"] or 0),
+                "skippedCount": int(r["skipped_count"] or 0),
+                "tombstoneSkipped": int(r["tombstone_skipped"] or 0),
+                "noMagnetSkipped": int(r["no_magnet_skipped"] or 0),
+                "detailFailedCount": int(r["detail_failed_count"] or 0),
+                "message": r["message"] or "",
+            }
+            for r in rows
+        }
 
     def list_source_summaries(self) -> list[dict[str, str]]:
         """Enabled custom sources in the /api/sources response shape."""

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  abandonAllScrapeFailures,
+  abandonScrapeFailure,
   changePassword,
   clearTombstones,
   createCustomSource,
@@ -346,10 +348,23 @@ export function SettingsView({ onToast }: Props) {
     }
   };
 
+  /** 重新拉采集源列表：刷新每条规则上的「上次采集」统计。 */
+  const refreshCustomSources = async () => {
+    try {
+      const res = await listCustomSources();
+      setCustomSources(res.items);
+    } catch {
+      // 统计刷新失败不影响正在进行的操作
+    }
+  };
+
   const handleToggleCustom = async (source: CustomSource) => {
     try {
       const updated = await updateCustomSource(source.id, { enabled: !source.enabled });
-      setCustomSources((prev) => prev.map((it) => (it.id === source.id ? updated : it)));
+      // 保留列表上的最近采集统计（更新接口不返回 lastScrape）
+      setCustomSources((prev) =>
+        prev.map((it) => (it.id === source.id ? { ...it, ...updated } : it))
+      );
       onToast(`${source.name} 已${updated.enabled ? "启用" : "禁用"}`);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "操作失败");
@@ -540,8 +555,47 @@ export function SettingsView({ onToast }: Props) {
     };
   }, [logSource, hasRunningLog]);
 
-  const handleRetryFailures = async (source: CustomSource) => {
-    setRetrying(true);
+  /** 放弃单条失败条目：入墓碑后采集与重试都不再处理，可在墓碑管理里恢复。 */
+  const handleAbandonFailure = async (item: ScrapeFailure) => {
+    if (!logSource) return;
+    if (
+      !window.confirm(
+        `放弃「${item.title || item.externalId}」？放弃后该条目会加入墓碑，采集和重试都不再处理（可在墓碑管理中恢复）。`
+      )
+    ) {
+      return;
+    }
+    try {
+      await abandonScrapeFailure(logSource.id, item.externalId);
+      onToast("已放弃该失败条目，并加入墓碑");
+      await loadScrapeLogs(logSource);
+      await loadTombstones();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "放弃失败条目失败");
+    }
+  };
+
+  /** 一次性放弃该源的全部失败条目，不再反复重试。 */
+  const handleAbandonAllFailures = async () => {
+    if (!logSource || failures.length === 0) return;
+    if (
+      !window.confirm(
+        `放弃全部 ${failures.length} 条失败条目？它们会加入墓碑，之后采集和重试都不再处理（可在墓碑管理中恢复）。`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await abandonAllScrapeFailures(logSource.id);
+      onToast(`已放弃 ${res.abandoned} 条失败条目，并加入墓碑`);
+      await loadScrapeLogs(logSource);
+      await loadTombstones();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "全部放弃失败");
+    }
+  };
+
+  const handleRetryFailures = async (source: CustomSource) => {    setRetrying(true);
     startProgressPolling();
     try {
       const res = await retryScrapeFailures(source.id);
@@ -552,6 +606,7 @@ export function SettingsView({ onToast }: Props) {
               (res.failedCount > 0 ? `，仍失败 ${res.failedCount} 条` : "")
       );
       await loadScrapeLogs(source);
+      await refreshCustomSources();
     } catch (e) {
       onToast(e instanceof Error ? e.message : "重试失败");
     } finally {
@@ -596,6 +651,7 @@ export function SettingsView({ onToast }: Props) {
       stopProgressPolling();
       setProgress(null);
       setCollectingId(null);
+      await refreshCustomSources();
     }
   };
 
@@ -643,6 +699,7 @@ export function SettingsView({ onToast }: Props) {
       stopProgressPolling();
       setProgress(null);
       setBatchRunning(false);
+      await refreshCustomSources();
     }
   };
 
@@ -976,6 +1033,53 @@ export function SettingsView({ onToast }: Props) {
                     <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>
                       {source.id} · 列表规则 {Object.keys(source.definition?.list?.fields || {}).length} 项 ·
                       磁力方式 {source.definition?.detail?.magnets?.mode || "html"}
+                    </div>
+                    {/* 上次采集统计：不用点开日志也能看到结果 */}
+                    <div className="source-last-scrape">
+                      {source.lastScrape ? (
+                        <>
+                          <span>上次采集 {formatLogTime(source.lastScrape.startedAt)}</span>
+                          <span
+                            className={`scrape-log-status ${
+                              source.lastScrape.status === "ok"
+                                ? "ok"
+                                : source.lastScrape.status === "running"
+                                  ? "running"
+                                  : "error"
+                            }`}
+                          >
+                            {source.lastScrape.status === "ok"
+                              ? "成功"
+                              : source.lastScrape.status === "running"
+                                ? "采集中"
+                                : "失败"}
+                          </span>
+                          <span>解析 {source.lastScrape.listItemCount}</span>
+                          <span>入库 {source.lastScrape.savedCount}</span>
+                          <span>跳过 {source.lastScrape.skippedCount}</span>
+                          {source.lastScrape.tombstoneSkipped > 0 && (
+                            <span>墓碑跳过 {source.lastScrape.tombstoneSkipped}</span>
+                          )}
+                          {source.lastScrape.noMagnetSkipped > 0 && (
+                            <span>无磁力 {source.lastScrape.noMagnetSkipped}</span>
+                          )}
+                          {source.lastScrape.detailFailedCount > 0 && (
+                            <span className="source-last-scrape-warn">
+                              详情失败 {source.lastScrape.detailFailedCount}
+                            </span>
+                          )}
+                          {source.lastScrape.message && (
+                            <span
+                              className="source-last-scrape-message"
+                              title={source.lastScrape.message}
+                            >
+                              {source.lastScrape.message}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span>还没有采集记录</span>
+                      )}
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -1532,8 +1636,18 @@ export function SettingsView({ onToast }: Props) {
               {failures.length > 0 && (
                 <div className="scrape-failure-box">
                   <div className="scrape-failure-head">
-                    <strong>失败条目 {failures.length} 条</strong>
-                    <span>修好站点或规则后只重试这些条目，不用整源重跑</span>
+                    <div>
+                      <strong>失败条目 {failures.length} 条</strong>
+                      <span>
+                        可只重试失败条目；一直失败就点「放弃」，放弃后加入墓碑、不再采集与重试
+                      </span>
+                    </div>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleAbandonAllFailures}
+                    >
+                      全部放弃
+                    </button>
                   </div>
                   <div className="scrape-failure-list">
                     {failures.slice(0, 20).map((item) => (
@@ -1542,6 +1656,13 @@ export function SettingsView({ onToast }: Props) {
                         <span className="scrape-failure-error">
                           {item.error} · 已尝试 {item.attempts} 次
                         </span>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          style={{ flexShrink: 0 }}
+                          onClick={() => handleAbandonFailure(item)}
+                        >
+                          放弃
+                        </button>
                       </div>
                     ))}
                   </div>

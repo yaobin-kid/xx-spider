@@ -1309,3 +1309,101 @@ def test_running_scrape_log_visible_before_finish(test_client: TestClient) -> No
     assert logs[0]["status"] == "ok"
     assert logs[0]["savedCount"] == 2
     assert logs[0]["finishedAt"] != ""
+
+
+def test_abandon_failed_items(test_client: TestClient) -> None:
+    """一直失败的条目可以直接放弃：移出失败队列并加入墓碑，之后不再采集/重试。"""
+    headers = _login_headers(test_client)
+    movies = test_client.app.state.container.movies
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "放弃测试源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    movies._record_scrape_failure(
+        source_id,
+        {"externalId": "AAA-001", "title": "坏条目一", "detailUrl": "https://www.test.com/a/AAA-001"},
+        "详情页 404",
+    )
+    failures = test_client.get(
+        f"/api/custom-sources/{source_id}/failures", headers=headers
+    ).json()
+    assert failures["unresolvedCount"] == 1
+
+    # 单条放弃：移出队列 + 写墓碑
+    abandoned = test_client.delete(
+        f"/api/custom-sources/{source_id}/failures/AAA-001", headers=headers
+    )
+    assert abandoned.status_code == 200
+    assert test_client.get(
+        f"/api/custom-sources/{source_id}/failures", headers=headers
+    ).json()["unresolvedCount"] == 0
+    tombstones = test_client.get("/api/movies/tombstones", headers=headers).json()
+    assert tombstones["total"] == 1
+    assert tombstones["items"][0]["externalId"] == "AAA-001"
+    assert tombstones["items"][0]["title"] == "坏条目一"
+
+    # 全部放弃：一次清掉剩余失败条目
+    for ext in ("AAA-002", "AAA-003"):
+        movies._record_scrape_failure(
+            source_id,
+            {"externalId": ext, "title": f"坏条目 {ext}", "detailUrl": f"https://www.test.com/a/{ext}"},
+            "详情页 404",
+        )
+    cleared = test_client.delete(
+        f"/api/custom-sources/{source_id}/failures", headers=headers
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["abandoned"] == 2
+    assert test_client.get(
+        f"/api/custom-sources/{source_id}/failures", headers=headers
+    ).json()["unresolvedCount"] == 0
+    assert test_client.get("/api/movies/tombstones", headers=headers).json()["total"] == 3
+
+
+def test_custom_source_list_includes_last_scrape_stats(test_client: TestClient) -> None:
+    """采集规则列表要直接带上次采集的时间与解析/入库/跳过统计，不用点开日志。"""
+    headers = _login_headers(test_client)
+    movies = test_client.app.state.container.movies
+
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "统计测试源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    items = test_client.get("/api/custom-sources", headers=headers).json()["items"]
+    assert items[0]["lastScrape"] is None
+
+    movies._record_scrape_log(
+        source_id,
+        utc_now_iso(),
+        status="ok",
+        result={
+            "listItemCount": 24,
+            "savedCount": 3,
+            "skippedCount": 19,
+            "tombstoneSkipped": 2,
+            "noMagnetSkipped": 1,
+            "detailFailedCount": 1,
+            "message": "采集完成",
+        },
+    )
+    items = test_client.get("/api/custom-sources", headers=headers).json()["items"]
+    stat = items[0]["lastScrape"]
+    assert stat is not None
+    assert stat["status"] == "ok"
+    assert stat["startedAt"]
+    assert stat["listItemCount"] == 24
+    assert stat["savedCount"] == 3
+    assert stat["skippedCount"] == 19
+    assert stat["tombstoneSkipped"] == 2
+    assert stat["noMagnetSkipped"] == 1
+    assert stat["detailFailedCount"] == 1
+    assert stat["message"] == "采集完成"

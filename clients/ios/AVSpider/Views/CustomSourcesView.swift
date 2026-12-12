@@ -180,6 +180,30 @@ struct CustomSourcesView: View {
                     }
                 }
 
+                if let stat = source.lastScrape {
+                    HStack(spacing: 8) {
+                        Text("上次 \(ScrapeLogsView.formatLogTime(stat.startedAt))")
+                        Text(stat.status == "ok" ? "成功" : (stat.status == "running" ? "采集中" : "失败"))
+                            .foregroundStyle(
+                                stat.status == "ok"
+                                    ? Color.green
+                                    : (stat.status == "running" ? Color.blue : Color.red)
+                            )
+                        Text("解析 \(stat.listItemCount)")
+                        Text("入库 \(stat.savedCount)")
+                        Text("跳过 \(stat.skippedCount)")
+                        if stat.tombstoneSkipped > 0 {
+                            Text("墓碑 \(stat.tombstoneSkipped)")
+                        }
+                        if stat.detailFailedCount > 0 {
+                            Text("失败 \(stat.detailFailedCount)")
+                                .foregroundStyle(Color.red.opacity(0.9))
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+
                 if collectingId == source.id, let progress {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(progressLine(progress))

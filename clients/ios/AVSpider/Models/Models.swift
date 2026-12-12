@@ -277,6 +277,22 @@ struct CustomSourceItem: Codable, Identifiable {
     let id: String
     let name: String
     let enabled: Bool
+    /// 最近一次采集的统计（旧服务端没有该字段时为 nil）
+    let lastScrape: LastScrapeSummary?
+}
+
+/// 采集源最近一次采集统计，直接展示在采集源列表上，不用点开日志。
+struct LastScrapeSummary: Codable {
+    let startedAt: String
+    let finishedAt: String
+    let status: String
+    let listItemCount: Int
+    let savedCount: Int
+    let skippedCount: Int
+    let tombstoneSkipped: Int
+    let noMagnetSkipped: Int
+    let detailFailedCount: Int
+    let message: String
 }
 
 struct CustomSourcesResponse: Codable {

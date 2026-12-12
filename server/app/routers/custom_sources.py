@@ -145,6 +145,34 @@ async def retry_custom_source_failures(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
+@router.delete("/custom-sources/{source_id}/failures/{external_id}")
+def abandon_custom_source_failure(
+    source_id: str,
+    external_id: str,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, bool]:
+    """放弃单条失败条目：移出失败队列并加入墓碑，后续采集与重试都不再处理。"""
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    if not container.movies.abandon_scrape_failure(source_id, external_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="失败条目不存在")
+    return {"ok": True}
+
+
+@router.delete("/custom-sources/{source_id}/failures", response_model=dict[str, int])
+def abandon_all_custom_source_failures(
+    source_id: str,
+    tombstone: bool = Query(default=True),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, int]:
+    """全部放弃失败条目；tombstone=true（默认）同时写墓碑，避免下次采集又回到队列。"""
+    if not source_id.startswith("custom_"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
+    return {"abandoned": container.movies.abandon_all_scrape_failures(source_id, tombstone=tombstone)}
+
+
 @router.post("/custom-sources/lint", response_model=CustomLintResponse)
 def lint_custom_source(
     payload: CustomLintRequest,

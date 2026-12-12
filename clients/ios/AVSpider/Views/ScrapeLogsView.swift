@@ -30,6 +30,10 @@ struct ScrapeLogsView: View {
     @State private var filter: LogFilter = .all
     @State private var loading = false
     @State private var retrying = false
+    // 放弃失败条目：一直失败时可以不再重试，直接入墓碑跳过
+    @State private var abandoning = false
+    @State private var confirmAbandonAll = false
+    @State private var pendingAbandon: ScrapeFailure?
     @State private var errorMessage: String?
     @State private var banner: String?
 
@@ -145,6 +149,34 @@ struct ScrapeLogsView: View {
                     await reload()
                 }
             }
+            .alert(
+                "放弃该失败条目？",
+                isPresented: Binding(
+                    get: { pendingAbandon != nil },
+                    set: { if !$0 { pendingAbandon = nil } }
+                ),
+                presenting: pendingAbandon
+            ) { item in
+                Button("放弃", role: .destructive) {
+                    pendingAbandon = nil
+                    Task { await abandonFailure(item) }
+                }
+                Button("取消", role: .cancel) { pendingAbandon = nil }
+            } message: { item in
+                Text("「\(item.title.isEmpty ? item.externalId : item.title)」会加入墓碑，之后采集和重试都不再处理。")
+            }
+            .confirmationDialog(
+                "放弃全部 \(failures.count) 条失败条目？",
+                isPresented: $confirmAbandonAll,
+                titleVisibility: .visible
+            ) {
+                Button("全部放弃（加入墓碑）", role: .destructive) {
+                    Task { await abandonAllFailures() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("这些条目将加入墓碑，之后采集和重试都不再处理。")
+            }
         }
     }
 
@@ -196,6 +228,15 @@ struct ScrapeLogsView: View {
                         .foregroundStyle(Color.red.opacity(0.9))
                     Spacer()
                     Button {
+                        confirmAbandonAll = true
+                    } label: {
+                        Text(abandoning ? "处理中..." : "全部放弃")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(retrying || abandoning)
+                    Button {
                         Task { await retryFailures() }
                     } label: {
                         Text(retrying ? "重试中..." : "只重试失败条目")
@@ -203,22 +244,32 @@ struct ScrapeLogsView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.mini)
-                    .disabled(retrying)
+                    .disabled(retrying || abandoning)
                 }
 
-                Text("修好站点或规则后只重试这些条目，不用整源重跑。")
+                Text("一直失败就点「放弃」：移出失败队列并加入墓碑，采集和重试都不再处理。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
 
                 ForEach(failures.prefix(8)) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title.isEmpty ? item.externalId : item.title)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
-                        Text("\(item.error) · 已尝试 \(item.attempts) 次")
-                            .font(.caption2)
-                            .foregroundStyle(Color.red.opacity(0.8))
-                            .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title.isEmpty ? item.externalId : item.title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                            Text("\(item.error) · 已尝试 \(item.attempts) 次")
+                                .font(.caption2)
+                                .foregroundStyle(Color.red.opacity(0.8))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Button("放弃") {
+                            pendingAbandon = item
+                        }
+                        .font(.caption2)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(retrying || abandoning)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -517,6 +568,39 @@ struct ScrapeLogsView: View {
             banner = error.localizedDescription
         }
         retrying = false
+        await reload()
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            banner = nil
+        }
+    }
+
+    private func abandonFailure(_ item: ScrapeFailure) async {
+        abandoning = true
+        do {
+            try await api.abandonScrapeFailure(sourceId: item.sourceId, externalId: item.externalId)
+            banner = "已放弃该失败条目，并加入墓碑"
+        } catch {
+            banner = error.localizedDescription
+        }
+        abandoning = false
+        await reload()
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            banner = nil
+        }
+    }
+
+    private func abandonAllFailures() async {
+        guard let source = selectedSource else { return }
+        abandoning = true
+        do {
+            let count = try await api.abandonAllScrapeFailures(sourceId: source)
+            banner = "已放弃 \(count) 条失败条目，并加入墓碑"
+        } catch {
+            banner = error.localizedDescription
+        }
+        abandoning = false
         await reload()
         Task {
             try? await Task.sleep(nanoseconds: 2_500_000_000)

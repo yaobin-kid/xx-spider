@@ -300,6 +300,21 @@ export interface CustomDefinition {
   };
 }
 
+/** 采集源最近一次采集的统计（直接展示在采集规则列表上） */
+export interface LastScrapeSummary {
+  id: number;
+  startedAt: string;
+  finishedAt: string;
+  status: string;
+  listItemCount: number;
+  savedCount: number;
+  skippedCount: number;
+  tombstoneSkipped: number;
+  noMagnetSkipped: number;
+  detailFailedCount: number;
+  message: string;
+}
+
 export interface CustomSource {
   id: string;
   name: string;
@@ -307,6 +322,7 @@ export interface CustomSource {
   definition: CustomDefinition;
   createdAt: string;
   updatedAt: string;
+  lastScrape?: LastScrapeSummary | null;
 }
 
 export interface CustomScrapeLog {
