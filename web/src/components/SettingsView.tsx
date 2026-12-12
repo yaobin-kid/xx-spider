@@ -854,7 +854,6 @@ export function SettingsView({ onToast }: Props) {
   const scraperPlugins = plugins.filter((p) => p.kind === "scraper");
   const downloaderPlugins = plugins.filter((p) => p.kind === "downloader");
   const enabledDownloaders = downloaderPlugins.filter((p) => p.enabled);
-  const enabledScrapers = scraperPlugins.filter((p) => p.enabled);
   const collectBusy = Boolean(collectingId) || retrying || batchRunning;
   const progressPercent =
     progress && progress.totalItems > 0
@@ -1301,48 +1300,15 @@ export function SettingsView({ onToast }: Props) {
                 </label>
               </div>
               <div className="field">
-                <label>每日触发时间（24小时制）</label>
+                <label>每日触发时间（服务器本地时间，24 小时制）</label>
                 <input
                   type="time"
                   value={net.autoScrapeTime}
                   onChange={(e) => setNet({ ...net, autoScrapeTime: e.target.value })}
                 />
-              </div>
-              <div className="field">
-                <label>定时采集源</label>
-                <select
-                  value={net.autoScrapeSourceId}
-                  onChange={(e) => setNet({ ...net, autoScrapeSourceId: e.target.value })}
-                >
-                  <option value="">全部启用源（按站点分组并行）</option>
-                  {enabledScrapers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.manifest.name}
-                    </option>
-                  ))}
-                  {customSources
-                    .filter((s) => s.enabled)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}（自定义）
-                      </option>
-                    ))}
-                </select>
-                {enabledScrapers.length + customSources.filter((s) => s.enabled).length === 0 && (
-                  <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                    没有已启用的采集源，请先创建并启用自定义采集源
-                  </span>
-                )}
-              </div>
-              <div className="field">
-                <label>每次采集页数</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={20}
-                  value={net.autoScrapePages}
-                  onChange={(e) => setNet({ ...net, autoScrapePages: Number(e.target.value) || 5 })}
-                />
+                <span style={{ fontSize: 11, color: "var(--muted)" }}>
+                  到点自动采集全部已启用规则，同站点串行、不同站点并行；每页数量按各规则自己的「单次最多页数」执行。
+                </span>
               </div>
               <div className="field">
                 <label>并行采集并发数（站点分组同时执行上限）</label>

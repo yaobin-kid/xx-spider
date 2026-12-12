@@ -438,11 +438,7 @@ export function App() {
               <button className="btn btn-secondary" onClick={refreshMovies}>
                 搜索
               </button>
-              <button
-                className="btn btn-secondary"
-                disabled={totalMovies === 0}
-                onClick={() => setShowSimilar(true)}
-              >
+              <button className="btn btn-secondary" onClick={() => setShowSimilar(true)}>
                 相似影片
               </button>
               <button className="btn btn-primary" disabled={scraping} onClick={handleScrape}>

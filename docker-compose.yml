@@ -10,6 +10,8 @@ services:
       AVSPIDER_ADMIN_USER: admin
       AVSPIDER_ADMIN_PASSWORD: change_me_please
       AVSPIDER_TOKEN_TTL_HOURS: 168
+      # 定时采集按容器本地时间判断，这里固定时区避免 UTC 偏移
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ./data:/app/data
 

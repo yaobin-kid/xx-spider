@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from .movie_service import MovieService
 from .network_service import NetworkService
 
 logger = logging.getLogger(__name__)
 
-# 仅在计划时间后的宽限窗口内触发，避免容器在任意时间启动时立刻重跑一次全量采集
-SCHEDULE_GRACE = timedelta(minutes=10)
-
 
 class ScrapeScheduler:
-    """Runs daily automated scraping at configured local HH:MM time."""
+    """Runs daily automated scraping at configured local HH:MM time.
+
+    到点就采集全部已启用的采集规则：同站点串行、不同站点并行，
+    每次采集页数由各规则自己的「单次最多页数」决定，不再有全局覆盖参数。
+    """
 
     def __init__(self, network: NetworkService, movies: MovieService) -> None:
         self.network = network
@@ -52,7 +53,7 @@ class ScrapeScheduler:
                 continue
 
     async def check_and_run_once(self) -> bool:
-        """Run scheduled scrape if enabled, past configured HH:MM today, and not yet run today."""
+        """到点且今天还没跑过，就采集全部已启用规则（错过就补跑，不会跳过当天）。"""
         if self._running_scrape:
             return False
         raw = self.network.get_raw_settings()
@@ -62,7 +63,6 @@ class ScrapeScheduler:
         target_hhmm = str(raw.get("autoScrapeTime") or "03:00").strip()
         now_local = datetime.now()
         today_str = now_local.strftime("%Y-%m-%d")
-        now_hhmm = now_local.strftime("%H:%M")
 
         last_at = str(raw.get("lastAutoScrapeAt") or "")
         if last_at:
@@ -73,57 +73,35 @@ class ScrapeScheduler:
             except Exception:
                 pass
 
-        if now_hhmm < target_hhmm:
+        if now_local.strftime("%H:%M") < target_hhmm:
             return False
 
         try:
-            target_dt = datetime.strptime(f"{today_str} {target_hhmm}", "%Y-%m-%d %H:%M")
+            datetime.strptime(f"{today_str} {target_hhmm}", "%Y-%m-%d %H:%M")
         except ValueError:
-            return False
-        if now_local - target_dt > SCHEDULE_GRACE:
-            # 已错过今天的计划窗口，等待明天的计划时间，避免启动即触发重采集
+            logger.warning("定时采集时间格式无效: %s", target_hhmm)
             return False
 
-        source_id = str(raw.get("autoScrapeSourceId") or "").strip()
-        pages = max(1, int(raw.get("autoScrapePages") or 5))
         self._running_scrape = True
         try:
-            if not source_id:
-                # 没指定单一采集源时，按站点分组并行采集全部已启用的自定义源
-                res = await self.movies.run_scrape_batch(
-                    [],
-                    pages=pages,
-                    fetch_details=True,
-                    skip_existing=True,
-                )
-                msg = (
-                    f"定时并行采集完成({res.get('sourceCount', 0)} 个源/"
-                    f"{res.get('groupCount', 0)} 个站点分组): 新增 {res.get('savedCount', 0)} 部，"
-                    f"跳过已入库 {res.get('skippedCount', 0)} 部"
-                )
-                self.network.record_auto_scrape_result(msg)
-                logger.info(msg)
-                return True
-            res = await self.movies.run_scrape(
-                source_id=source_id,
-                action="list",
-                page=1,
-                pages=pages,
+            res = await self.movies.run_scrape_batch(
+                [],
                 fetch_details=True,
                 skip_existing=True,
             )
             msg = (
-                f"定时采集完成({source_id}, {pages}页): 新增 {res.get('savedCount', 0)} 部，"
+                f"定时采集完成({res.get('sourceCount', 0)} 个源/"
+                f"{res.get('groupCount', 0)} 个站点分组): 新增 {res.get('savedCount', 0)} 部，"
                 f"跳过已入库 {res.get('skippedCount', 0)} 部，"
-                f"无磁力跳过 {res.get('noMagnetSkipped', 0)} 部"
+                f"无磁力跳过 {res.get('noMagnetSkipped', 0)} 部，"
+                f"详情失败 {res.get('detailFailedCount', 0)} 部"
             )
             self.network.record_auto_scrape_result(msg)
             logger.info(msg)
             return True
         except Exception as exc:
-            target = source_id or "全部启用源"
-            self.network.record_auto_scrape_result(f"定时采集失败({target}): {exc}")
-            logger.warning("定时采集失败 %s: %s", target, exc)
+            self.network.record_auto_scrape_result(f"定时采集失败(全部启用源): {exc}")
+            logger.warning("定时采集失败: %s", exc)
             return False
         finally:
             self._running_scrape = False

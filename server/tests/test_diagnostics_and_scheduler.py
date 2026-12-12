@@ -210,8 +210,6 @@ async def test_proxy_flaresolverr_diagnostics_scheduler_and_xunlei_plugin(
         {
             "autoScrapeEnabled": True,
             "autoScrapeTime": datetime.now().strftime("%H:%M"),
-            "autoScrapeSourceId": source_id,
-            "autoScrapePages": 1,
         }
     )
     ran = await app.state.container.scheduler.check_and_run_once()

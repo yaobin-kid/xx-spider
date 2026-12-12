@@ -10,7 +10,8 @@ FROM python:3.13-slim-bookworm
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    AVSPIDER_DATA_DIR=/app/data
+    AVSPIDER_DATA_DIR=/app/data \
+    TZ=Asia/Shanghai
 
 COPY server/requirements.txt ./server/requirements.txt
 RUN pip install --no-cache-dir -r server/requirements.txt
@@ -18,7 +19,7 @@ RUN pip install --no-cache-dir -r server/requirements.txt
 # 1) Playwright 的 node 驱动自身依赖 libatomic1；slim 镜像没有，
 #    不先装的话连 `playwright install --with-deps` 都无法启动（exit 127）
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libatomic1
+    && apt-get install -y --no-install-recommends libatomic1 tzdata
 
 # 2) Chromium 本体 + 全部系统依赖（libnss3、libasound2、libgbm1、字体等）
 RUN playwright install --with-deps chromium \

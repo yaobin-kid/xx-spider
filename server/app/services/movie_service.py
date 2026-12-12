@@ -1172,6 +1172,7 @@ class MovieService:
         saved = sum(int(r.get("savedCount") or 0) for r in results)
         skipped = sum(int(r.get("skippedCount") or 0) for r in results)
         failed_items = sum(int(r.get("failedCount") or 0) for r in results)
+        no_magnet = sum(int(r.get("noMagnetSkipped") or 0) for r in results)
         message = (
             f"并行采集完成：{len(results)}/{len(ids)} 个源（{len(groups)} 个站点分组，并发 {concurrency}），"
             f"入库 {saved} 条，跳过 {skipped} 条"
@@ -1188,6 +1189,8 @@ class MovieService:
             "savedCount": saved,
             "skippedCount": skipped,
             "failedCount": failed_items,
+            "noMagnetSkipped": no_magnet,
+            "detailFailedCount": failed_items,
             "message": message,
             "items": results,
         }

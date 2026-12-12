@@ -154,8 +154,6 @@ export interface NetworkSettings {
   defaultSavePath: string;
   autoScrapeEnabled: boolean;
   autoScrapeTime: string;
-  autoScrapeSourceId: string;
-  autoScrapePages: number;
   scrapeConcurrency: number;
   lastAutoScrapeAt: string;
   lastAutoScrapeMessage: string;
