@@ -653,17 +653,19 @@ class CustomScraperService:
         timeout_ms: int,
         cookies: dict[str, str] | None = None,
         click_steps: list[dict[str, Any]] | None = None,
+        page_script: str = "",
         click_report_out: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, str], str, str]:
         """调用可用的渲染引擎打开页面，返回 (HTML, cookies, UA, 引擎名)。"""
         errors: list[str] = []
         engines = self._render_engine_order(net, solver_url)
         steps = [s for s in (click_steps or []) if str(s.get("selector") or "").strip()]
-        if steps:
-            # 点击动作只有 Playwright 支持，FlareSolverr 点不了按钮
+        script = (page_script or "").strip()
+        if steps or script:
+            # 点击动作和 JS 预处理只有 Playwright 支持，FlareSolverr 点不了按钮也跑不了脚本
             if "playwright" not in engines:
                 raise RuntimeError(
-                    "「渲染后自动点击」需要 Playwright：请先安装 "
+                    "「渲染后自动点击 / JS 预处理」需要 Playwright：请先安装 "
                     "pip install playwright && playwright install chromium"
                 )
             engines = ["playwright"]
@@ -679,6 +681,8 @@ class CustomScraperService:
                         render_kwargs["user_agent"] = net.userAgent
                     if steps:
                         render_kwargs["click_steps"] = steps
+                    if script:
+                        render_kwargs["page_script"] = script
                     page = await render_with_playwright(url, **render_kwargs)
                     if click_report_out is not None and page.click_failed:
                         click_report_out["clickFailed"] = page.click_failed
@@ -723,6 +727,7 @@ class CustomScraperService:
         with_meta: bool = False,
         meta_out: dict[str, Any] | None = None,
         click_steps: list[dict[str, Any]] | None = None,
+        page_script: str = "",
     ) -> str | tuple[str, int, str, str]:
         net = definition.network
         headers = self._build_headers(definition, referer)
@@ -748,9 +753,9 @@ class CustomScraperService:
 
         # 强制渲染：内容由 JS 动态生成时，直接请求只能拿到空壳，先交给渲染引擎。
         # 引擎按 net.renderEngine 选择，auto 模式会在 Playwright / FlareSolverr 之间自动回退。
-        # 需要“渲染后点击”时同样必须走渲染，否则点不到按钮。
-        need_click = bool(click_steps)
-        if (net.forceRender or need_click) and method.upper() == "GET":
+        # 需要“渲染后点击”或“JS 预处理”时同样必须走渲染，否则拿不到改写后的 DOM。
+        need_render = bool(click_steps) or bool((page_script or "").strip())
+        if (net.forceRender or need_render) and method.upper() == "GET":
             try:
                 # 渲染同样要占用配额，否则强制渲染的源会绕过全部节流
                 await self._wait_turn(throttle_key, definition, delay_ms)
@@ -762,6 +767,7 @@ class CustomScraperService:
                     timeout_ms=max(timeout_sec * 1000, 30000),
                     cookies=cookies,
                     click_steps=click_steps,
+                    page_script=page_script,
                     click_report_out=meta_out,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -1035,6 +1041,22 @@ class CustomScraperService:
                     "已配置「渲染后自动点击」，但服务端没有可用的 Playwright："
                     "点击必须由 Playwright 执行，请先运行 "
                     "pip install playwright && playwright install chromium。",
+                )
+            has_script = bool((detail.script or "").strip())
+            if has_script and not playwright_available():
+                add(
+                    "warning",
+                    "detail.script",
+                    "已配置「JS 预处理」，但服务端没有可用的 Playwright："
+                    "脚本必须在浏览器里执行，请先运行 "
+                    "pip install playwright && playwright install chromium。",
+                )
+            if has_script and (definition.network.renderEngine or "").strip().lower() == "flaresolverr":
+                add(
+                    "warning",
+                    "detail.script",
+                    "渲染引擎被固定为 FlareSolverr，它不会执行 JS 预处理："
+                    "请把引擎改成 auto 或 playwright。",
                 )
 
         return issues
@@ -1398,10 +1420,16 @@ class CustomScraperService:
             if step.selector.strip()
         ]
 
-    def _detail_click_args(self, definition: CustomSourceDefinition) -> dict[str, Any]:
-        """详情页需要「渲染后自动点击」时返回渲染参数，否则返回空 dict。"""
+    def _detail_render_args(self, definition: CustomSourceDefinition) -> dict[str, Any]:
+        """详情页需要「渲染后点击 / JS 预处理」时返回渲染参数，否则返回空 dict。"""
+        args: dict[str, Any] = {}
         steps = self._detail_click_steps(definition)
-        return {"click_steps": steps} if steps else {}
+        if steps:
+            args["click_steps"] = steps
+        script = (definition.detail.script or "").strip()
+        if script:
+            args["page_script"] = script
+        return args
 
     async def _collect_gallery(
         self,
@@ -1573,7 +1601,7 @@ class CustomScraperService:
             source_key=source_id,
             definition=definition,
             referer=target_url,
-            **self._detail_click_args(definition),
+            **self._detail_render_args(definition),
         )
         detail = self.parse_detail_html(html, target_url, definition)
         # 列表页已有的字段作为兜底，详情页抓到的非空字段优先
@@ -1636,31 +1664,34 @@ class CustomScraperService:
             return {"ok": False, "message": "请输入要抓取的 URL", "html": ""}
         defn = definition or CustomSourceDefinition()
         meta: dict[str, Any] = {}
-        click_args = self._detail_click_args(defn)
+        render_args = self._detail_render_args(defn)
+        click_steps = render_args.get("click_steps") or []
+        has_script = bool(render_args.get("page_script"))
         click_all_failed = False
         try:
             try:
-                # 配了「渲染后自动点击」时，预览抓到的就是全部点击规则执行完的最终 DOM
+                # 配了「渲染后自动点击 / JS 预处理」时，预览抓到的就是处理完的最终 DOM
                 html = await self._fetch_text(
                     url.strip(),
                     source_key="__wizard__",
                     definition=defn,
                     meta_out=meta,
-                    **click_args,
+                    **render_args,
                 )
             except RuntimeError as exc:
                 # 抓的可能不是详情页（页面上没有那个按钮）：退回不点击，但要说清楚
-                if not click_args or "点击规则全部失败" not in str(exc):
+                if not click_steps or "点击规则全部失败" not in str(exc):
                     raise
                 html = await self._fetch_text(
-                    url.strip(), source_key="__wizard__", definition=defn, meta_out=meta
+                    url.strip(), source_key="__wizard__", definition=defn, meta_out=meta,
+                    **({"page_script": render_args["page_script"]} if has_script else {}),
                 )
                 click_all_failed = True
             engine = str(meta.get("engine") or "")
             suffix = f"（{engine} 渲染）" if engine else ""
             click_note = ""
-            if click_args:
-                total = len(click_args["click_steps"])
+            if click_steps:
+                total = len(click_steps)
                 failed_clicks = meta.get("clickFailed") or []
                 if click_all_failed:
                     click_note = f"，但 {total} 条点击规则全部未命中，下面是未点击的页面"
@@ -1668,6 +1699,8 @@ class CustomScraperService:
                     click_note = f"，已按 {total} 条点击规则执行"
                     if failed_clicks:
                         click_note += f"（{len(failed_clicks)} 条未命中）"
+            if has_script:
+                click_note += "，已执行 JS 预处理"
             message = f"抓取成功，共 {len(html)} 字符{suffix}{click_note}"
             return {
                 "ok": True,
@@ -1726,7 +1759,7 @@ class CustomScraperService:
                 detail_url.strip(),
                 source_key="__wizard__",
                 definition=definition,
-                **self._detail_click_args(definition),
+                **self._detail_render_args(definition),
             )
             detail = self.parse_detail_html(html, detail_url.strip(), definition)
             magnets = await self._collect_magnets(

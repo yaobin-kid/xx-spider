@@ -1069,6 +1069,68 @@ def test_gallery_render_click_selector(
     assert "sample-waterfall" in body["html"]
 
 
+def test_detail_js_preprocess_passed_to_renderer(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """JS 预处理：脚本作为 page_script 交给渲染器，执行完的 DOM 再跑字段规则。"""
+    from server.app.services.browser_renderer import RenderedPage
+
+    captured: dict[str, Any] = {}
+
+    async def fake_render(url: str, **kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return RenderedPage(html=CLICKED_DETAIL_HTML, cookies={}, user_agent="test-ua")
+
+    monkeypatch.setattr(
+        "server.app.services.custom_scraper_service.render_with_playwright", fake_render
+    )
+    monkeypatch.setattr(
+        "server.app.services.custom_scraper_service.playwright_available", lambda: True
+    )
+
+    headers = _login_headers(test_client)
+    definition = _gallery_definition(
+        {"mode": "html"},
+        {"selector": "#sample-waterfall a.sample-box", "attr": "href", "multiple": True},
+    )
+    script = "document.querySelectorAll('.ad').forEach((el) => el.remove());"
+    definition["detail"]["script"] = script
+    resp = test_client.post(
+        "/api/custom-sources/test-detail",
+        json={"definition": definition, "detailUrl": "http://mock.local/detail/EEE-005"},
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    # 脚本原样传给渲染器（在浏览器里执行完才取最终 DOM）
+    assert captured["page_script"] == script
+    # DOM 处理后的剧照照常被解析出来
+    assert body["fields"]["galleryUrls"] == [
+        "http://mock.local/shots/1.jpg",
+        "http://mock.local/shots/2.jpg",
+    ]
+
+
+def test_lint_warns_js_preprocess_needs_playwright(test_client: TestClient) -> None:
+    """JS 预处理依赖 Playwright：引擎被锁成 FlareSolverr 时静态检查要提示。"""
+    service = test_client.app.state.container.custom_scraper
+    definition = CustomSourceDefinition.model_validate(
+        {
+            **DEFINITION,
+            "detail": {**DEFINITION["detail"], "script": "document.title = 'x';"},
+            "network": {
+                "useProxy": False,
+                "useFlareSolverr": True,
+                "renderEngine": "flaresolverr",
+            },
+        }
+    )
+    issues = service.lint_definition(definition)
+    script_issues = [i for i in issues if i.field == "detail.script"]
+    assert script_issues, [i.message for i in issues]
+    assert any("FlareSolverr" in i.message for i in script_issues)
+
+
 def test_site_group_key_normalizes_protocol_and_trailing_slash() -> None:
     """站点分组键：去协议、去路径与末尾斜杠，只保留小写主机名。"""
     assert site_group_key("http://www.test.com") == "www.test.com"

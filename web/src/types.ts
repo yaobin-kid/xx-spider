@@ -272,6 +272,8 @@ export interface CustomDefinition {
     urlTemplate: string;
     // 渲染后点击规则：打开详情页后按顺序执行，最后取 DOM 跑字段（与剧照无关）
     clicks?: ClickStep[];
+    // JS 预处理：渲染完成（含点击）后先在页面执行这段 JS 改写 DOM，再取最终 HTML 解析
+    script?: string;
     fields: Record<string, FieldRule>;
     magnets: MagnetConfig;
     // 老规则的 JSON 里可能没有这一段，读取时按默认值兜底

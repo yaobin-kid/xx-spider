@@ -370,6 +370,10 @@ class DetailConfig(BaseModel):
     # 渲染后自动点击：打开详情页后按顺序执行，全部执行完才取最终 DOM，
     # 再用这个 DOM 跑各字段的 CSS 选择器。与剧照无关，剧照也吃同一份 DOM。
     clicks: list[ClickStep] = Field(default_factory=list)
+    # JS 预处理：渲染完成后先在页面里执行这段 JS（可 await）改写 DOM，
+    # 例如合并节点、改写属性、补出选择器能命中的结构，执行完再取最终 HTML。
+    # 因为要真实执行 JS，此功能只能用 Playwright 渲染。
+    script: str = ""
     fields: dict[str, FieldRule] = Field(default_factory=dict)
     magnets: MagnetConfig = Field(default_factory=MagnetConfig)
     gallery: GalleryConfig = Field(default_factory=GalleryConfig)

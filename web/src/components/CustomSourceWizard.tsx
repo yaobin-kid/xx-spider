@@ -130,6 +130,7 @@ function defaultDefinition(): CustomDefinition {
       enabled: true,
       urlTemplate: "",
       clicks: [],
+      script: "",
       fields: {},
       magnets: {
         mode: "html",
@@ -1387,6 +1388,31 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             >
               + 添加点击规则
             </button>
+          </div>
+          <div className="click-rules">
+            <div className="click-rules-head">
+              <strong>JS 预处理（可选）</strong>
+              <span>
+                浏览器渲染（含上面的点击）完成后先执行这段 JS 改写 DOM，
+                执行完再取最终 HTML 跑下面的字段与磁力规则。
+                直接写语句即可，支持 await；需要 Playwright 渲染，脚本报错会直接提示原因。
+              </span>
+            </div>
+            <textarea
+              className="js-preprocess-input"
+              rows={6}
+              spellCheck={false}
+              placeholder={
+                "// 例：删掉干扰节点、把内容重新挂到选择器能命中的结构里\n" +
+                "await new Promise((r) => setTimeout(r, 800));\n" +
+                "document.querySelectorAll('.ad, .popup').forEach((el) => el.remove());"
+              }
+              value={definition.detail.script || ""}
+              onChange={(e) => patch((d) => (d.detail.script = e.target.value))}
+            />
+            <p className="gallery-config-hint" style={{ margin: "6px 0 0" }}>
+              执行顺序：打开详情页 → 等待渲染 → 点击规则 → JS 预处理 → 取最终 DOM → 字段/磁力规则。
+            </p>
           </div>
           <div className="rule-legend">
             <span>字段</span>

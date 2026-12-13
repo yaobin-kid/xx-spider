@@ -95,6 +95,7 @@ async def render_with_playwright(
     user_agent: str = DEFAULT_UA,
     cookies: dict[str, str] | None = None,
     click_steps: list[dict[str, Any]] | None = None,
+    page_script: str = "",
 ) -> RenderedPage:
     """用 Chromium 打开页面，等 DOM 渲染完成后返回 HTML、Cookie 与 UA。
 
@@ -104,8 +105,13 @@ async def render_with_playwright(
     ``click_steps`` 为点击规则列表（selector / waitMs / sleepMs）。多条规则按顺序
     执行，**全部执行完才取最终 DOM** —— 有些站点要连点几次（先展开、再切 tab）才能
     让剧照插进页面。
+
+    ``page_script`` 为 JS 预处理脚本：点击规则全部执行完后在页面里跑一遍（支持
+    await），用它改写 DOM（删除干扰节点、合并结构、补出可被选择器命中的元素），
+    跑完再取最终 HTML。脚本抛错会直接失败，避免拿着半成品 DOM 继续解析。
     """
     steps = [step for step in (click_steps or []) if str(step.get("selector") or "").strip()]
+    script = (page_script or "").strip()
     if not playwright_available():
         raise RuntimeError(_INSTALL_HINT)
     try:
@@ -165,6 +171,12 @@ async def render_with_playwright(
                         raise RuntimeError("点击规则全部失败：" + "；".join(failed))
                     if failed:
                         logger.warning("部分点击规则未命中：%s", "；".join(failed))
+                if script:
+                    try:
+                        # 用户脚本按“函数体”执行：可以直接写语句，也可以用 await
+                        await page.evaluate(f"async () => {{\n{script}\n}}")
+                    except Exception as exc:  # noqa: BLE001 - 转成可读错误交给前台
+                        raise RuntimeError(f"JS 预处理执行失败: {exc}") from exc
                 html = await page.content()
                 cookies_map = {c["name"]: c["value"] for c in await context.cookies()}
                 ua = await page.evaluate("navigator.userAgent") or user_agent
