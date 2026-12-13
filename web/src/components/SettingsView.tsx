@@ -44,6 +44,9 @@ interface Props {
 
 type Section = "scrape" | "download" | "network" | "account";
 
+/** 墓碑列表每页条数 */
+const TOMBSTONE_PAGE_SIZE = 20;
+
 const SECTIONS: Array<{ id: Section; label: string; hint: string }> = [
   { id: "scrape", label: "采集管理", hint: "自定义采集源、定时采集、墓碑数据" },
   { id: "download", label: "下载管理", hint: "下载插件与默认下载参数" },
@@ -165,6 +168,7 @@ export function SettingsView({ onToast }: Props) {
   const [tombstones, setTombstones] = useState<Tombstone[]>([]);
   const [tombstoneTotal, setTombstoneTotal] = useState(0);
   const [tombstoneKeyword, setTombstoneKeyword] = useState("");
+  const [tombstonePage, setTombstonePage] = useState(1);
   const [tombstonesLoading, setTombstonesLoading] = useState(false);
   const progressTimerRef = useRef<number | null>(null);
   const [showGuide, setShowGuide] = useState(false);
@@ -184,13 +188,19 @@ export function SettingsView({ onToast }: Props) {
     setFailureCounts(Object.fromEntries(entries));
   };
 
-  const loadTombstones = async (keywordArg?: string) => {
+  const loadTombstones = async (keywordArg?: string, pageArg?: number) => {
     const kw = keywordArg ?? tombstoneKeyword;
+    const targetPage = Math.max(1, pageArg ?? tombstonePage);
     setTombstonesLoading(true);
     try {
-      const res = await listTombstones({ keyword: kw.trim() || undefined, size: 100 });
+      const res = await listTombstones({
+        keyword: kw.trim() || undefined,
+        page: targetPage,
+        size: TOMBSTONE_PAGE_SIZE,
+      });
       setTombstones(res.items);
       setTombstoneTotal(res.total);
+      setTombstonePage(targetPage);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "加载墓碑数据失败");
     } finally {
@@ -202,7 +212,9 @@ export function SettingsView({ onToast }: Props) {
     try {
       await deleteTombstone(item.sourceId, item.externalId);
       onToast("已移出墓碑，之后采集可以重新入库");
-      await loadTombstones();
+      // 删掉当前页最后一条时回退一页，避免停在空白页
+      const nextPage = tombstones.length === 1 && tombstonePage > 1 ? tombstonePage - 1 : tombstonePage;
+      await loadTombstones(tombstoneKeyword, nextPage);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "移出墓碑失败");
     }
@@ -220,7 +232,7 @@ export function SettingsView({ onToast }: Props) {
     try {
       const res = await clearTombstones();
       onToast(`已清空 ${res.deleted} 条墓碑`);
-      await loadTombstones();
+      await loadTombstones(tombstoneKeyword, 1);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "清空墓碑失败");
     }
@@ -1222,9 +1234,9 @@ export function SettingsView({ onToast }: Props) {
                 value={tombstoneKeyword}
                 placeholder="搜索墓碑番号 / 标题 / 外部 ID"
                 onChange={(e) => setTombstoneKeyword(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && loadTombstones()}
+                onKeyDown={(e) => e.key === "Enter" && loadTombstones(tombstoneKeyword, 1)}
               />
-              <button className="btn btn-secondary btn-sm" onClick={() => loadTombstones()}>
+              <button className="btn btn-secondary btn-sm" onClick={() => loadTombstones(tombstoneKeyword, 1)}>
                 搜索
               </button>
             </div>
@@ -1273,10 +1285,30 @@ export function SettingsView({ onToast }: Props) {
                 </table>
               </div>
             )}
-            {tombstoneTotal > tombstones.length && (
-              <p style={{ color: "var(--muted)", fontSize: 12, marginTop: 8 }}>
-                仅显示最近 {tombstones.length} 条，共 {tombstoneTotal} 条，可用搜索缩小范围。
-              </p>
+            {tombstoneTotal > 0 && (
+              <div className="tombstone-pager">
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={tombstonesLoading || tombstonePage <= 1}
+                  onClick={() => loadTombstones(tombstoneKeyword, tombstonePage - 1)}
+                >
+                  上一页
+                </button>
+                <span>
+                  第 {tombstonePage} / {Math.max(1, Math.ceil(tombstoneTotal / TOMBSTONE_PAGE_SIZE))} 页
+                  · 共 {tombstoneTotal} 条
+                </span>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={
+                    tombstonesLoading ||
+                    tombstonePage >= Math.max(1, Math.ceil(tombstoneTotal / TOMBSTONE_PAGE_SIZE))
+                  }
+                  onClick={() => loadTombstones(tombstoneKeyword, tombstonePage + 1)}
+                >
+                  下一页
+                </button>
+              </div>
             )}
           </div>
 
