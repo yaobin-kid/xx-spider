@@ -210,6 +210,25 @@ def test_similar_movies_empty_and_not_found(test_client: TestClient) -> None:
     assert missing.status_code == 404
 
 
+def test_ingest_uppercases_code(test_client: TestClient) -> None:
+    """番号统一大写入库（站点写法差异由采集规则里的归一化规则处理）。"""
+    headers = _login(test_client)
+    movie_id = _ingest(
+        test_client,
+        headers,
+        {
+            "sourceId": "platform_a",
+            "externalId": "fc2a",
+            "title": "FC2 作品一",
+            "code": "fc2-ppv-5015048",
+            "detailUrl": "https://a.example/detail/fc2a",
+        },
+    )
+    items = test_client.get("/api/movies", headers=headers).json()["items"]
+    stored = next(item for item in items if item["id"] == movie_id)
+    assert stored["code"] == "FC2-PPV-5015048"
+
+
 def test_custom_scrape_logs_keep_latest_fifty(test_client: TestClient) -> None:
     """采集日志：记录解析/入库/跳过/墓碑跳过，每个源只保留最近 50 条。"""
     headers = _login(test_client)

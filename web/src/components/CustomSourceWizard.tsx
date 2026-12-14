@@ -116,6 +116,7 @@ function defaultDefinition(): CustomDefinition {
   return {
     baseUrl: "",
     cleanup: [],
+    codeNormalize: [],
     list: {
       urlTemplate: "",
       firstPageUrl: "",
@@ -1148,6 +1149,100 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
             >
               添加清洗规则
             </button>
+          </div>
+          <div className="panel-card" style={{ marginTop: 16 }}>
+            <div className="panel-head">
+              <h3>番号归一化（可选）</h3>
+            </div>
+            <p className="muted" style={{ marginTop: 0 }}>
+              入库前先按下面的规则改写番号，再统一转成大写。用于把同一部作品的多种写法收敛成一个，
+              例如 <code>fc2-ppv-5015048</code> 和 <code>fc2-5015048</code> 是同一部，
+              配一条正则就能统一成 <code>FC2-5015048</code>，判重和展示都不会再出现两种。
+            </p>
+            {(definition.codeNormalize || []).map((rule, idx) => (
+              <div
+                key={idx}
+                style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap", alignItems: "center" }}
+              >
+                <input
+                  placeholder="要匹配的文字或正则"
+                  value={rule.pattern}
+                  style={{ flex: "2 1 200px" }}
+                  onChange={(e) =>
+                    patch((d) => {
+                      if (!d.codeNormalize) d.codeNormalize = [];
+                      d.codeNormalize[idx].pattern = e.target.value;
+                    })
+                  }
+                />
+                <input
+                  placeholder="替换为（留空=删除）"
+                  value={rule.replacement}
+                  style={{ flex: "1 1 140px" }}
+                  onChange={(e) =>
+                    patch((d) => {
+                      if (!d.codeNormalize) d.codeNormalize = [];
+                      d.codeNormalize[idx].replacement = e.target.value;
+                    })
+                  }
+                />
+                <label style={{ fontSize: 12, display: "flex", gap: 4, alignItems: "center" }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: "auto" }}
+                    checked={rule.regex}
+                    onChange={(e) =>
+                      patch((d) => {
+                        if (!d.codeNormalize) d.codeNormalize = [];
+                        d.codeNormalize[idx].regex = e.target.checked;
+                      })
+                    }
+                  />
+                  正则
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    patch((d) => {
+                      if (d.codeNormalize) d.codeNormalize.splice(idx, 1);
+                    })
+                  }
+                >
+                  删除
+                </button>
+              </div>
+            ))}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  patch((d) => {
+                    if (!d.codeNormalize) d.codeNormalize = [];
+                    d.codeNormalize.push({ pattern: "", replacement: "", regex: false });
+                  })
+                }
+              >
+                添加归一化规则
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  patch((d) => {
+                    if (!d.codeNormalize) d.codeNormalize = [];
+                    d.codeNormalize.push({
+                      pattern: "\\bFC2[-_ ]?PPV[-_ ]?(\\d+)\\b",
+                      replacement: "FC2-$1",
+                      regex: true,
+                    });
+                  })
+                }
+              >
+                + FC2 模板（去掉 PPV）
+              </button>
+            </div>
           </div>
           {htmlPreview && (
             <div className="preview-box" style={{ marginTop: 10 }}>

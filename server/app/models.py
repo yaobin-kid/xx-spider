@@ -430,6 +430,9 @@ class CustomSourceDefinition(BaseModel):
     # 注意：类体内有名为 list 的字段，会遮蔽内置 list，
     # 所以这里用 List 注解 + lambda 工厂（直接写 list 会被解析成 FieldInfo）
     cleanup: List[TextReplaceRule] = Field(default_factory=lambda: [])
+    # 番号归一化规则：按顺序改写番号后统一转大写，用于把 fc2-ppv-5015048
+    # 和 fc2-5015048 这类同一部作品的不同写法收敛成同一个番号再入库/判重。
+    codeNormalize: List[TextReplaceRule] = Field(default_factory=lambda: [])
 
 
 class CustomSourcePayload(BaseModel):
@@ -560,6 +563,14 @@ class TombstoneOut(BaseModel):
 class TombstoneListResponse(BaseModel):
     items: list[TombstoneOut] = Field(default_factory=list)
     total: int = 0
+
+
+class NormalizeCodesRequest(BaseModel):
+    """存量番号按规则重写：sourceId 为空时用所有自定义源的规则合集。"""
+
+    sourceId: str | None = None
+    # True 只统计可改写的条数，不落库
+    dryRun: bool = False
 
 
 class ScrapeRetryResponse(BaseModel):

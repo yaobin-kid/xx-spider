@@ -1081,7 +1081,11 @@ class CustomScraperService:
             item = normalize_movie_item(raw, list_url=page_url)
             if not item.get("title") and not item.get("detailUrl"):
                 continue
-            items.append(self._apply_cleanup(item, definition.cleanup))
+            items.append(
+                self._apply_code_normalize(
+                    self._apply_cleanup(item, definition.cleanup), definition.codeNormalize
+                )
+            )
 
         if cfg.nextUrlSelector.strip():
             try:
@@ -1106,8 +1110,11 @@ class CustomScraperService:
             raw[key] = extract_value(soup, rule, detail_url)
         raw["detailUrl"] = raw.get("detailUrl") or detail_url
         raw["detailHtml"] = html
-        return self._apply_cleanup(
-            normalize_movie_item(raw, detail_url=detail_url), definition.cleanup
+        return self._apply_code_normalize(
+            self._apply_cleanup(
+                normalize_movie_item(raw, detail_url=detail_url), definition.cleanup
+            ),
+            definition.codeNormalize,
         )
 
     def _cleanup_value(self, value: Any, rules: list[TextReplaceRule]) -> Any:
@@ -1140,6 +1147,31 @@ class CustomScraperService:
                 continue
             cleaned[key] = self._cleanup_value(value, rules)
         return cleaned
+
+    def normalize_code_with_rules(self, code: str, rules: list[TextReplaceRule]) -> str:
+        """按规则归一化单个番号：先大写再依次跑规则（采集与存量重写共用）。"""
+        text = (code or "").strip().upper()
+        if not text:
+            return ""
+        if rules:
+            text = self._cleanup_value(text, rules).strip().upper()
+        return text
+
+    def _apply_code_normalize(
+        self, item: dict[str, Any], rules: list[TextReplaceRule]
+    ) -> dict[str, Any]:
+        """番号归一化：先按规则改写（如去掉 FC2 的 PPV 标记），再统一转大写。
+
+        这样 ``fc2-ppv-5015048`` 与 ``fc2-5015048`` 会存成同一个番号，
+        后续判重、展示、搜索都不会再出现两种写法。
+        """
+        code = str(item.get("code") or "").strip()
+        if not code:
+            return item
+        normalized = self.normalize_code_with_rules(code, rules)
+        if not normalized or normalized == item.get("code"):
+            return item
+        return {**item, "code": normalized}
 
     def _resolve_vars(
         self,

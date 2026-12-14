@@ -15,6 +15,7 @@ from ..models import (
     MovieDetailOut,
     MovieListResponse,
     MovieSummaryOut,
+    NormalizeCodesRequest,
     SimilarGroupsResponse,
     SimilarMoviesResponse,
     TombstoneListResponse,
@@ -69,6 +70,18 @@ def list_similar_groups(
     必须注册在 /movies/{movie_id} 之前，否则会被当成 movie_id 解析。
     """
     return container.movies.list_similar_groups(limit_groups=limit, min_size=minSize)
+
+
+@router.post("/movies/normalize-codes")
+def normalize_movie_codes(
+    payload: NormalizeCodesRequest,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict:
+    """按采集规则里的「番号归一化」批量重写存量番号（dryRun 只预览不改）。"""
+    return container.movies.normalize_existing_codes(
+        source_id=payload.sourceId, dry_run=payload.dryRun
+    )
 
 
 @router.get("/movies/tombstones", response_model=TombstoneListResponse)

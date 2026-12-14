@@ -245,3 +245,10 @@ class Database:
                 for col_name, col_def in columns:
                     if col_name not in table_cols:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+            # 历史数据番号统一大写：老版本按站点原始写法入库，可能全是小写。
+            # 幂等（只更新确实是小写的行），每次启动跑一遍即可完成存量纠正。
+            for table in ("movies", "deleted_movies", "scrape_failures"):
+                conn.execute(
+                    f"UPDATE {table} SET code = UPPER(code) "
+                    "WHERE code != '' AND code != UPPER(code)"
+                )

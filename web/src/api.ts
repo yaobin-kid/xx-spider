@@ -224,6 +224,23 @@ export function clearTombstones(sourceId?: string): Promise<{ deleted: number }>
   return request<{ deleted: number }>(`/api/movies/tombstones${qs}`, { method: "DELETE" });
 }
 
+/** 按采集规则里的「番号归一化」批量重写存量番号；dryRun 只预览不改。 */
+export function normalizeMovieCodes(params: {
+  sourceId?: string;
+  dryRun?: boolean;
+}): Promise<{
+  scanned: number;
+  updated: number;
+  dryRun: boolean;
+  samples: Array<{ from: string; to: string }>;
+  message: string;
+}> {
+  return request("/api/movies/normalize-codes", {
+    method: "POST",
+    body: JSON.stringify({ sourceId: params.sourceId, dryRun: params.dryRun ?? false }),
+  });
+}
+
 export function pushDownload(payload: {
   movieId: number;
   magnetId?: number;

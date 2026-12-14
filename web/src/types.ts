@@ -257,6 +257,8 @@ export interface GalleryConfig {
 export interface CustomDefinition {
   baseUrl: string;
   cleanup?: TextReplaceRule[];
+  // 番号归一化规则：按顺序改写番号后统一转大写（如把 FC2-PPV-123 收敛成 FC2-123）
+  codeNormalize?: TextReplaceRule[];
   list: {
     urlTemplate: string;
     firstPageUrl: string;

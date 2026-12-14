@@ -532,3 +532,42 @@ def test_is_recent_new_badge_window() -> None:
     assert _is_recent((now + timedelta(days=3)).isoformat()) is False
     assert _is_recent("") is False
     assert _is_recent("not-a-date") is False
+
+
+def test_init_schema_uppercases_legacy_codes(tmp_path: Path) -> None:
+    """老库存量番号是小写：初始化时统一转大写（影片、墓碑、失败队列）。"""
+    from server.app.db import Database
+
+    db_path = tmp_path / "db" / "legacy.db"
+    db = Database(db_path)
+    now = utc_now_iso()
+    with db.session() as conn:
+        conn.execute(
+            "INSERT INTO movies (source_id, external_id, title, code, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("s1", "e1", "标题一", "abc-123", now, now),
+        )
+        conn.execute(
+            "INSERT INTO deleted_movies (source_id, external_id, title, code, deleted_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("s1", "e2", "标题二", "fc2-ppv-5015048", now),
+        )
+        conn.execute(
+            "INSERT INTO scrape_failures "
+            "(source_id, external_id, title, code, first_failed_at, last_attempt_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("s1", "e3", "标题三", "xyz-9", now, now),
+        )
+
+    # 模拟容器重启：重新走一遍 init_schema 的存量纠正
+    Database(db_path)
+    with db.session() as conn:
+        assert conn.execute(
+            "SELECT code FROM movies WHERE external_id = 'e1'"
+        ).fetchone()["code"] == "ABC-123"
+        assert conn.execute(
+            "SELECT code FROM deleted_movies WHERE external_id = 'e2'"
+        ).fetchone()["code"] == "FC2-PPV-5015048"
+        assert conn.execute(
+            "SELECT code FROM scrape_failures WHERE external_id = 'e3'"
+        ).fetchone()["code"] == "XYZ-9"

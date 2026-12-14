@@ -70,8 +70,16 @@ def _is_recent(created_at: str, window: timedelta = NEW_WINDOW) -> bool:
 
 
 def normalize_code(value: str) -> str:
-    """番号归一化：去掉分隔符并大写，便于 A-123 / a_123 / A 123 互相匹配。"""
+    """番号归一化：去掉分隔符并大写，便于 A-123 / a_123 / A 123 互相匹配。
+
+    这里只做与站点无关的通用处理；``FC2-PPV-123`` 与 ``FC2-123`` 这类站点写法差异
+    由采集规则里的「番号归一化规则」（definition.codeNormalize）负责收敛。
+    """
     return re.sub(r"[^A-Za-z0-9]", "", value or "").upper()
+
+
+# SQL 侧的番号归一化表达式，与 :func:`normalize_code` 保持一致
+NORMALIZED_CODE_SQL = "REPLACE(REPLACE(REPLACE(UPPER(code), '-', ''), ' ', ''), '_', '')"
 
 
 _TITLE_STRIP_RE = re.compile(r"[\s\-_—–·,，.。:：;；!！?？'\"“”‘’()（）\[\]【】<>《》/\\|+*~]+")
@@ -593,9 +601,10 @@ class MovieService:
         return detail
 
     @staticmethod
+    @staticmethod
     def normalize_code(code: str) -> str:
-        """番号归一化：只保留字母数字并转大写，容忍 ABC-123 / abc 123 / ABC123。"""
-        return "".join(ch for ch in (code or "").upper() if ch.isalnum())
+        """番号归一化：与模块级 normalize_code 保持一致。"""
+        return normalize_code(code)
 
     def _is_tombstoned(self, source_id: str, external_id: str, code: str = "") -> bool:
         """是否命中墓碑：同源外部 ID 命中，或任意源同番号命中（番号最准确）。"""
@@ -603,9 +612,9 @@ class MovieService:
         with self.db.session() as conn:
             if norm_code:
                 row = conn.execute(
-                    """
+                    f"""
                     SELECT 1 FROM deleted_movies
-                    WHERE REPLACE(REPLACE(REPLACE(UPPER(code), '-', ''), ' ', ''), '_', '') = ?
+                    WHERE {NORMALIZED_CODE_SQL} = ?
                     LIMIT 1
                     """,
                     (norm_code,),
@@ -636,9 +645,9 @@ class MovieService:
                 return True
             if norm_code:
                 row = conn.execute(
-                    """
+                    f"""
                     SELECT 1 FROM movies
-                    WHERE REPLACE(REPLACE(REPLACE(UPPER(code), '-', ''), ' ', ''), '_', '') = ?
+                    WHERE {NORMALIZED_CODE_SQL} = ?
                     LIMIT 1
                     """,
                     (norm_code,),
@@ -660,7 +669,8 @@ class MovieService:
         if not external_id or not title:
             raise ValueError("影片缺少 externalId 或 title")
 
-        code = str(item.get("code") or "").strip()
+        # 番号统一大写入库：显示和判重都用同一份写法
+        code = str(item.get("code") or "").strip().upper()
         release_date = str(item.get("releaseDate") or "").strip()
         duration = str(item.get("duration") or "").strip()
         studio = str(item.get("studio") or "").strip()
@@ -700,9 +710,9 @@ class MovieService:
                 norm_code = self.normalize_code(code)
                 if norm_code:
                     conflict = conn.execute(
-                        """
+                        f"""
                         SELECT id FROM movies
-                        WHERE REPLACE(REPLACE(REPLACE(UPPER(code), '-', ''), ' ', ''), '_', '') = ?
+                        WHERE {NORMALIZED_CODE_SQL} = ?
                         LIMIT 1
                         """,
                         (norm_code,),
@@ -2425,6 +2435,80 @@ class MovieService:
         count = cursor.rowcount
         self._source_name_cache_at = 0.0
         return max(0, int(count or 0))
+
+    def _collect_code_rules(self, source_id: str | None) -> list[Any]:
+        """收集番号归一化规则：指定源就只用该源，否则合并所有自定义源（去重）。"""
+        rules: list[Any] = []
+        seen: set[tuple[str, str, bool]] = set()
+
+        def push(items: list[Any]) -> None:
+            for rule in items:
+                key = (rule.pattern, rule.replacement, bool(rule.regex))
+                if not rule.pattern or key in seen:
+                    continue
+                seen.add(key)
+                rules.append(rule)
+
+        if source_id:
+            push(self.custom.ensure_definition(source_id).codeNormalize)
+            return rules
+        for item in self.custom.list_sources():
+            try:
+                push(self.custom.ensure_definition(str(item.get("id") or "")).codeNormalize)
+            except ValueError:
+                continue
+        return rules
+
+    def normalize_existing_codes(
+        self, *, source_id: str | None = None, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """按采集规则里的「番号归一化」批量重写存量番号（影片、墓碑、失败队列）。
+
+        只改写确实变化的行；不合并撞号的记录（可用「相似影片」分组批量清理）。
+        """
+        rules = self._collect_code_rules(source_id)
+        if not rules:
+            return {
+                "scanned": 0,
+                "updated": 0,
+                "dryRun": dry_run,
+                "samples": [],
+                "message": "当前规则里没有配置「番号归一化」，无需重写",
+            }
+
+        scanned = 0
+        updated = 0
+        samples: list[dict[str, str]] = []
+        with self.db.session() as conn:
+            for table in ("movies", "deleted_movies", "scrape_failures"):
+                sql = f"SELECT source_id, external_id, code FROM {table} WHERE code != ''"
+                params: list[Any] = []
+                if source_id:
+                    sql += " AND source_id = ?"
+                    params.append(source_id)
+                rows = conn.execute(sql, params).fetchall()
+                for row in rows:
+                    scanned += 1
+                    old_code = str(row["code"] or "")
+                    new_code = self.custom.normalize_code_with_rules(old_code, rules)
+                    if not new_code or new_code == old_code:
+                        continue
+                    updated += 1
+                    if len(samples) < 10:
+                        samples.append({"from": old_code, "to": new_code})
+                    if not dry_run:
+                        conn.execute(
+                            f"UPDATE {table} SET code = ? WHERE source_id = ? AND external_id = ?",
+                            (new_code, row["source_id"], row["external_id"]),
+                        )
+        action = "可改写" if dry_run else "已改写"
+        return {
+            "scanned": scanned,
+            "updated": updated,
+            "dryRun": dry_run,
+            "samples": samples,
+            "message": f"扫描 {scanned} 条番号，{action} {updated} 条",
+        }
 
     async def delete_movie(self, movie_id: int) -> bool:
         """Delete one movie and its local cover/detail/gallery files (physical delete)."""

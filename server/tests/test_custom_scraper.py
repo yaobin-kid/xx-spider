@@ -1131,6 +1131,125 @@ def test_lint_warns_js_preprocess_needs_playwright(test_client: TestClient) -> N
     assert any("FlareSolverr" in i.message for i in script_issues)
 
 
+def test_code_normalize_rules_strip_fc2_ppv(test_client: TestClient) -> None:
+    """番号归一化规则：先大写再按规则改写，FC2-PPV-5015048 收敛成 FC2-5015048。"""
+    service = test_client.app.state.container.custom_scraper
+    definition = CustomSourceDefinition.model_validate(
+        {
+            **DEFINITION,
+            "codeNormalize": [
+                {
+                    "pattern": r"\bFC2[-_ ]?PPV[-_ ]?(\d+)\b",
+                    "replacement": "FC2-\\1",
+                    "regex": True,
+                }
+            ],
+        }
+    )
+    html = (
+        '<html><body><h1>FC2 作品</h1>'
+        '<p class="code">識別碼: fc2-ppv-5015048</p></body></html>'
+    )
+    detail = service.parse_detail_html(html, "http://mock.local/detail/fc2", definition)
+    assert detail["code"] == "FC2-5015048"
+
+    # 没有配置规则时也要统一大写
+    plain = CustomSourceDefinition.model_validate(DEFINITION)
+    detail_plain = service.parse_detail_html(html, "http://mock.local/detail/fc2", plain)
+    assert detail_plain["code"] == "FC2-PPV-5015048"
+
+
+def test_normalize_code_only_strips_separators() -> None:
+    """通用归一化只做去分隔符 + 大写，站点特有的写法差异交给规则处理。"""
+    from server.app.services.movie_service import normalize_code
+
+    assert normalize_code("ABC-123") == normalize_code("abc 123") == "ABC123"
+    # FC2 的 PPV 标记属于站点写法，不在通用归一化里写死
+    assert normalize_code("FC2-PPV-5015048") == "FC2PPV5015048"
+    assert normalize_code("FC2-5015048") == "FC25015048"
+
+
+def test_normalize_existing_codes_by_rules(test_client: TestClient) -> None:
+    """存量番号重写：按规则改写影片、墓碑、失败队列，dryRun 只统计不落库。"""
+    headers = _login_headers(test_client)
+    created = test_client.post(
+        "/api/custom-sources",
+        json={
+            "name": "FC2 源",
+            "enabled": True,
+            "definition": {
+                **DEFINITION,
+                "codeNormalize": [
+                    {
+                        "pattern": r"\bFC2[-_ ]?PPV[-_ ]?(\d+)\b",
+                        "replacement": "FC2-\\1",
+                        "regex": True,
+                    }
+                ],
+            },
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    source_id = created.json()["id"]
+
+    for ext, code in (("e1", "fc2-ppv-5015048"), ("e2", "abc-123")):
+        resp = test_client.post(
+            "/api/movies/ingest",
+            json={
+                "sourceId": source_id,
+                "externalId": ext,
+                "title": f"标题 {ext}",
+                "code": code,
+                "detailUrl": f"http://mock.local/detail/{ext}",
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+
+    db = test_client.app.state.container.db
+    with db.session() as conn:
+        conn.execute(
+            "INSERT INTO deleted_movies (source_id, external_id, title, code, deleted_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (source_id, "tomb1", "墓碑", "FC2-PPV-5015048", utc_now_iso()),
+        )
+        conn.execute(
+            "INSERT INTO scrape_failures "
+            "(source_id, external_id, title, code, first_failed_at, last_attempt_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (source_id, "fail1", "失败", "fc2-ppv-777", utc_now_iso(), utc_now_iso()),
+        )
+
+    preview = test_client.post(
+        "/api/movies/normalize-codes", json={"dryRun": True}, headers=headers
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["updated"] == 3
+    # 预览不落库
+    with db.session() as conn:
+        assert conn.execute(
+            "SELECT code FROM movies WHERE external_id = 'e1'"
+        ).fetchone()["code"] == "FC2-PPV-5015048"
+
+    run = test_client.post("/api/movies/normalize-codes", json={}, headers=headers)
+    assert run.status_code == 200, run.text
+    assert run.json()["updated"] == 3
+    with db.session() as conn:
+        assert conn.execute(
+            "SELECT code FROM movies WHERE external_id = 'e1'"
+        ).fetchone()["code"] == "FC2-5015048"
+        assert conn.execute(
+            "SELECT code FROM movies WHERE external_id = 'e2'"
+        ).fetchone()["code"] == "ABC-123"
+        assert conn.execute(
+            "SELECT code FROM deleted_movies WHERE external_id = 'tomb1'"
+        ).fetchone()["code"] == "FC2-5015048"
+        assert conn.execute(
+            "SELECT code FROM scrape_failures WHERE external_id = 'fail1'"
+        ).fetchone()["code"] == "FC2-777"
+
+
 def test_site_group_key_normalizes_protocol_and_trailing_slash() -> None:
     """站点分组键：去协议、去路径与末尾斜杠，只保留小写主机名。"""
     assert site_group_key("http://www.test.com") == "www.test.com"

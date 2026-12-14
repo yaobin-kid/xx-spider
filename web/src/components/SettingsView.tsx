@@ -16,6 +16,7 @@ import {
   listPlugins,
   listScrapeFailures,
   listTombstones,
+  normalizeMovieCodes,
   retryScrapeFailures,
   runScrape,
   runScrapeBatch,
@@ -170,6 +171,8 @@ export function SettingsView({ onToast }: Props) {
   const [tombstoneKeyword, setTombstoneKeyword] = useState("");
   const [tombstonePage, setTombstonePage] = useState(1);
   const [tombstonesLoading, setTombstonesLoading] = useState(false);
+  // 存量番号重写：按采集规则里的「番号归一化」批量改写已有数据
+  const [normalizingCodes, setNormalizingCodes] = useState(false);
   const progressTimerRef = useRef<number | null>(null);
   const [showGuide, setShowGuide] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -235,6 +238,38 @@ export function SettingsView({ onToast }: Props) {
       await loadTombstones(tombstoneKeyword, 1);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "清空墓碑失败");
+    }
+  };
+
+  const handleNormalizeCodes = async () => {
+    if (normalizingCodes) return;
+    setNormalizingCodes(true);
+    try {
+      // 先试算一遍：没有可改写的数据就不弹确认框
+      const preview = await normalizeMovieCodes({ dryRun: true });
+      if (preview.updated === 0) {
+        onToast(preview.message);
+        return;
+      }
+      const samples = preview.samples
+        .slice(0, 3)
+        .map((item) => `${item.from} → ${item.to}`)
+        .join("，");
+      if (
+        !window.confirm(
+          `${preview.message}（例如：${samples}${preview.updated > 3 ? " 等" : ""}）。\n` +
+            "将改写影片、墓碑和失败队列里的番号，是否继续？"
+        )
+      ) {
+        return;
+      }
+      const res = await normalizeMovieCodes({});
+      onToast(res.message);
+      await loadTombstones(tombstoneKeyword, tombstonePage);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "番号重写失败");
+    } finally {
+      setNormalizingCodes(false);
     }
   };
 
@@ -941,6 +976,14 @@ export function SettingsView({ onToast }: Props) {
                 onClick={() => handleExportSources(customSources)}
               >
                 导出全部
+              </button>
+              <button
+                className="btn btn-secondary btn-sm"
+                disabled={normalizingCodes || customSources.length === 0}
+                onClick={handleNormalizeCodes}
+                title="按各采集源里配置的「番号归一化」规则，批量改写已入库影片、墓碑和失败队列的番号"
+              >
+                {normalizingCodes ? "重写中..." : "按规则重写存量番号"}
               </button>
               <button
                 className="btn btn-secondary btn-sm"
