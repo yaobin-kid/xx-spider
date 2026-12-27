@@ -301,6 +301,7 @@ struct ScrapeLogsView: View {
 
         if let overview {
             overviewTotalsCard(overview)
+            overviewCharts(overview)
             if overview.sources.isEmpty {
                 emptyState(
                     icon: "tray",
@@ -367,6 +368,122 @@ struct ScrapeLogsView: View {
                 Text("\(totals.runningRuns) 个采集任务进行中，数据会持续更新")
                     .font(.caption2)
                     .foregroundStyle(Color.blue)
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    // MARK: - 概览图表
+
+    private func overviewCharts(_ data: ScrapeLogOverviewResponse) -> some View {
+        let totals = data.totals
+        let skipped = totals.skippedCount + totals.tombstoneSkipped + totals.noMagnetSkipped
+        let failed = totals.detailFailedCount
+        return VStack(spacing: 12) {
+            if totals.savedCount + skipped + failed > 0 {
+                overviewDonutCard(totals)
+            }
+            if !data.recentRuns.isEmpty {
+                overviewTrendCard(data.recentRuns)
+            }
+        }
+    }
+
+    private func overviewDonutCard(_ totals: ScrapeOverviewTotals) -> some View {
+        let skipped = totals.skippedCount + totals.tombstoneSkipped + totals.noMagnetSkipped
+        let failed = totals.detailFailedCount
+        let segments: [(value: Int, color: Color)] = [
+            (totals.savedCount, .green),
+            (skipped, .orange),
+            (failed, .red),
+        ]
+        let total = max(totals.savedCount + skipped + failed, 1)
+        let legend: [(title: String, value: Int, color: Color)] = [
+            ("入库", totals.savedCount, .green),
+            ("跳过", skipped, .orange),
+            ("失败", failed, .red),
+        ]
+        return VStack(alignment: .leading, spacing: 12) {
+            Label("解析结果占比", systemImage: "chart.pie.fill")
+                .font(.subheadline.weight(.semibold))
+
+            HStack(spacing: 18) {
+                OverviewDonutChart(
+                    segments: segments,
+                    centerTitle: "总解析",
+                    centerValue: "\(totals.listItemCount)"
+                )
+
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(legend.indices, id: \.self) { index in
+                        let item = legend[index]
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(item.color)
+                                .frame(width: 8, height: 8)
+                            Text(item.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Text("\(item.value)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(item.color)
+                            Text("\(Int((Double(item.value) / Double(total) * 100).rounded()))%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 36, alignment: .trailing)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private func overviewTrendCard(_ runs: [ScrapeOverviewRun]) -> some View {
+        let labelStep = max(1, Int(ceil(Double(runs.count) / 4.0)))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("最近 \(runs.count) 次采集趋势", systemImage: "chart.line.uptrend.xyaxis")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("左旧右新")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 12) {
+                chartLegend("入库", .green)
+                chartLegend("跳过", .orange)
+                chartLegend("失败", .red)
+                Spacer(minLength: 0)
+            }
+
+            OverviewLineChart(runs: runs)
+                .frame(height: 132)
+
+            HStack(spacing: 0) {
+                ForEach(runs.indices, id: \.self) { index in
+                    Text(index % labelStep == 0 ? Self.formatChartTime(runs[index].startedAt) : "")
+                        .font(.system(size: 8, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(14)
@@ -1290,5 +1407,120 @@ struct ScrapeLogsView: View {
         let seconds = Int(end.timeIntervalSince(start).rounded())
         if seconds < 60 { return "\(seconds) 秒" }
         return "\(seconds / 60) 分 \(seconds % 60) 秒"
+    }
+}
+
+/// 环形占比图：入库 / 跳过 / 失败，中心显示总解析数。
+private struct OverviewDonutChart: View {
+    let segments: [(value: Int, color: Color)]
+    let centerTitle: String
+    let centerValue: String
+
+    private var total: Int {
+        max(segments.reduce(0) { $0 + $1.value }, 1)
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.07), lineWidth: 16)
+            ForEach(segments.indices, id: \.self) { index in
+                if segments[index].value > 0 {
+                    Circle()
+                        .trim(from: startFraction(index), to: endFraction(index))
+                        .stroke(
+                            segments[index].color,
+                            style: StrokeStyle(lineWidth: 16, lineCap: .butt)
+                        )
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+            VStack(spacing: 1) {
+                Text(centerValue)
+                    .font(.system(size: 21, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(centerTitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 22)
+        }
+        .frame(width: 126, height: 126)
+    }
+
+    private func startFraction(_ index: Int) -> Double {
+        let sum = segments.prefix(index).reduce(0) { $0 + $1.value }
+        return Double(sum) / Double(total)
+    }
+
+    private func endFraction(_ index: Int) -> Double {
+        Double(segments.prefix(index + 1).reduce(0) { $0 + $1.value }) / Double(total)
+    }
+}
+
+/// 折线趋势图：跨规则最近几次采集的入库 / 跳过 / 失败，纯 SwiftUI 绘制。
+private struct OverviewLineChart: View {
+    let runs: [ScrapeOverviewRun]
+
+    private var maximum: Int {
+        let peak = runs.map { max($0.savedCount, max($0.skippedCount, $0.failedCount)) }.max() ?? 0
+        return max(peak, 1)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                ForEach(0..<4, id: \.self) { index in
+                    Path { path in
+                        let y = proxy.size.height * CGFloat(index) / 3
+                        path.move(to: CGPoint(x: 0, y: y))
+                        path.addLine(to: CGPoint(x: proxy.size.width, y: y))
+                    }
+                    .stroke(
+                        Color.white.opacity(0.06),
+                        style: StrokeStyle(lineWidth: 1, dash: [3, 4])
+                    )
+                }
+
+                line(values: runs.map { $0.savedCount }, color: .green, size: proxy.size)
+                line(values: runs.map { $0.skippedCount }, color: .orange, size: proxy.size)
+                line(values: runs.map { $0.failedCount }, color: .red, size: proxy.size)
+            }
+        }
+    }
+
+    private func pointX(_ index: Int, count: Int, width: CGFloat) -> CGFloat {
+        guard count > 1 else { return width / 2 }
+        return width * CGFloat(index) / CGFloat(count - 1)
+    }
+
+    private func line(values: [Int], color: Color, size: CGSize) -> some View {
+        let peak = CGFloat(max(maximum, 1))
+        return ZStack {
+            Path { path in
+                for (index, value) in values.enumerated() {
+                    let x = pointX(index, count: values.count, width: size.width)
+                    let y = size.height - size.height * CGFloat(value) / peak
+                    if index == 0 {
+                        path.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+            }
+            .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+
+            ForEach(Array(values.enumerated()), id: \.offset) { index, value in
+                Circle()
+                    .fill(color)
+                    .frame(width: 4, height: 4)
+                    .position(
+                        x: pointX(index, count: values.count, width: size.width),
+                        y: size.height - size.height * CGFloat(value) / peak
+                    )
+            }
+        }
     }
 }

@@ -1483,6 +1483,12 @@ def test_scrape_log_overview_aggregates_rules_and_flags_problems(
     assert body["sources"][0]["sourceId"] == bad_source
     assert body["sources"][-1]["sourceId"] == ok_source
 
+    # 最近采集序列按时间正序，供客户端折线图使用
+    assert len(body["recentRuns"]) == 3
+    assert [run["sourceName"] for run in body["recentRuns"]] == ["正常源", "异常源", "正常源"]
+    assert body["recentRuns"][1]["failedCount"] == 4
+    assert body["recentRuns"][2]["savedCount"] == 5
+
 
 def test_code_normalize_rules_strip_fc2_ppv(test_client: TestClient) -> None:
     """番号归一化规则：先大写再按规则改写，FC2-PPV-5015048 收敛成 FC2-5015048。"""

@@ -238,11 +238,24 @@ struct ScrapeOverviewSource: Codable, Identifiable {
     var id: String { sourceId }
 }
 
+/// 最近一次采集的单点数据，用于趋势折线图
+struct ScrapeOverviewRun: Codable, Identifiable {
+    let startedAt: String
+    let sourceName: String
+    let status: String
+    let savedCount: Int
+    let skippedCount: Int
+    let failedCount: Int
+
+    var id: String { startedAt + sourceName }
+}
+
 struct ScrapeLogOverviewResponse: Codable {
     let since: String
     let until: String
     let totals: ScrapeOverviewTotals
     let sources: [ScrapeOverviewSource]
+    let recentRuns: [ScrapeOverviewRun]
 }
 
 /// 采集实时进度：采集接口是阻塞调用，客户端靠轮询这个快照展示进度。

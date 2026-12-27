@@ -516,11 +516,23 @@ class ScrapeOverviewSource(BaseModel):
     problemReason: str = ""
 
 
+class ScrapeOverviewRun(BaseModel):
+    """最近一次采集的单点数据，用于客户端画趋势折线。"""
+
+    startedAt: str = ""
+    sourceName: str = ""
+    status: str = ""
+    savedCount: int = 0
+    skippedCount: int = 0
+    failedCount: int = 0
+
+
 class ScrapeLogOverviewResponse(BaseModel):
     since: str = ""
     until: str = ""
     totals: ScrapeOverviewTotals = Field(default_factory=ScrapeOverviewTotals)
     sources: list[ScrapeOverviewSource] = Field(default_factory=list)
+    recentRuns: list[ScrapeOverviewRun] = Field(default_factory=list)
 
 
 class ScrapeSourceProgressOut(BaseModel):

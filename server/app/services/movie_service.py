@@ -1869,11 +1869,33 @@ class MovieService:
             return (rank, -int(item["runCount"]), str(item["lastStartedAt"]))
 
         items.sort(key=sort_key)
+
+        # 最近几次采集（跨规则、按开始时间正序）：供客户端画折线图观察波动与异常
+        recent_logs = sorted(
+            logs[:12],
+            key=lambda item: self._parse_log_time(str(item.get("startedAt") or ""))
+            or datetime.min.replace(tzinfo=timezone.utc),
+        )
+        recent_runs = [
+            {
+                "startedAt": str(log.get("startedAt") or ""),
+                "sourceName": str(log.get("sourceName") or ""),
+                "status": str(log.get("status") or ""),
+                "savedCount": int(log.get("savedCount") or 0),
+                "skippedCount": int(log.get("skippedCount") or 0)
+                + int(log.get("tombstoneSkipped") or 0)
+                + int(log.get("noMagnetSkipped") or 0),
+                "failedCount": int(log.get("detailFailedCount") or 0),
+            }
+            for log in recent_logs
+        ]
+
         return {
             "since": since,
             "until": until,
             "totals": totals,
             "sources": items,
+            "recentRuns": recent_runs,
         }
 
     # ------------------------------------------------------------------
