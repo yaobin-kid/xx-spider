@@ -478,6 +478,51 @@ class CustomScrapeLogsResponse(BaseModel):
     items: list[CustomScrapeLogOut] = Field(default_factory=list)
 
 
+class ScrapeOverviewTotals(BaseModel):
+    """范围内所有规则合计。"""
+
+    runCount: int = 0
+    listItemCount: int = 0
+    savedCount: int = 0
+    skippedCount: int = 0
+    tombstoneSkipped: int = 0
+    noMagnetSkipped: int = 0
+    detailFailedCount: int = 0
+    failedRuns: int = 0
+    runningRuns: int = 0
+
+
+class ScrapeOverviewSource(BaseModel):
+    """单个采集规则在范围内的聚合统计与异常标记。"""
+
+    sourceId: str
+    sourceName: str = ""
+    enabled: bool = True
+    runCount: int = 0
+    listItemCount: int = 0
+    savedCount: int = 0
+    skippedCount: int = 0
+    tombstoneSkipped: int = 0
+    noMagnetSkipped: int = 0
+    detailFailedCount: int = 0
+    failedRuns: int = 0
+    runningRuns: int = 0
+    lastStartedAt: str = ""
+    lastFinishedAt: str = ""
+    lastStatus: str = ""
+    lastMessage: str = ""
+    # True 表示“采集失败 / 有失败条目 / 范围内完全没跑”，列表里优先展示
+    hasProblem: bool = False
+    problemReason: str = ""
+
+
+class ScrapeLogOverviewResponse(BaseModel):
+    since: str = ""
+    until: str = ""
+    totals: ScrapeOverviewTotals = Field(default_factory=ScrapeOverviewTotals)
+    sources: list[ScrapeOverviewSource] = Field(default_factory=list)
+
+
 class ScrapeSourceProgressOut(BaseModel):
     """单个采集源的实时进度（批量并行采集时按源展示）。"""
 

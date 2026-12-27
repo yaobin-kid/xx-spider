@@ -201,6 +201,50 @@ struct CustomScrapeLogsResponse: Codable {
     let items: [CustomScrapeLog]
 }
 
+/// 跨规则采集概览的合计（某一时间范围内所有规则）
+struct ScrapeOverviewTotals: Codable {
+    let runCount: Int
+    let listItemCount: Int
+    let savedCount: Int
+    let skippedCount: Int
+    let tombstoneSkipped: Int
+    let noMagnetSkipped: Int
+    let detailFailedCount: Int
+    let failedRuns: Int
+    let runningRuns: Int
+}
+
+/// 单个采集规则在范围内的聚合，hasProblem 为真时列表优先展示
+struct ScrapeOverviewSource: Codable, Identifiable {
+    let sourceId: String
+    let sourceName: String
+    let enabled: Bool
+    let runCount: Int
+    let listItemCount: Int
+    let savedCount: Int
+    let skippedCount: Int
+    let tombstoneSkipped: Int
+    let noMagnetSkipped: Int
+    let detailFailedCount: Int
+    let failedRuns: Int
+    let runningRuns: Int
+    let lastStartedAt: String
+    let lastFinishedAt: String
+    let lastStatus: String
+    let lastMessage: String
+    let hasProblem: Bool
+    let problemReason: String
+
+    var id: String { sourceId }
+}
+
+struct ScrapeLogOverviewResponse: Codable {
+    let since: String
+    let until: String
+    let totals: ScrapeOverviewTotals
+    let sources: [ScrapeOverviewSource]
+}
+
 /// 采集实时进度：采集接口是阻塞调用，客户端靠轮询这个快照展示进度。
 struct ScrapeSourceProgress: Codable, Identifiable {
     let sourceId: String

@@ -1683,6 +1683,30 @@ class MovieService:
             self._active_log_ids.pop(source_id, None)
             self._active_log_at.pop(source_id, None)
 
+    @staticmethod
+    def _log_row_to_dict(r: Any) -> dict[str, Any]:
+        """采集日志行转字典；logs_json 解析失败时按空列表处理。"""
+        try:
+            detail_logs = json.loads(r["logs_json"] or "[]")
+        except (TypeError, ValueError):
+            detail_logs = []
+        return {
+            "id": int(r["id"]),
+            "sourceId": r["source_id"],
+            "sourceName": r["source_name"],
+            "startedAt": r["started_at"],
+            "finishedAt": r["finished_at"],
+            "status": r["status"],
+            "listItemCount": int(r["list_item_count"]),
+            "savedCount": int(r["saved_count"]),
+            "skippedCount": int(r["skipped_count"]),
+            "tombstoneSkipped": int(r["tombstone_skipped"]),
+            "noMagnetSkipped": int(r["no_magnet_skipped"]),
+            "detailFailedCount": int(r["detail_failed_count"]),
+            "message": r["message"],
+            "logs": detail_logs if isinstance(detail_logs, list) else [],
+        }
+
     def list_scrape_logs(self, source_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """返回某个采集源最近的采集日志（按时间倒序）。"""
         limit = max(1, min(int(limit), 50))
@@ -1696,31 +1720,161 @@ class MovieService:
                 """,
                 (source_id, limit),
             ).fetchall()
+        return [self._log_row_to_dict(r) for r in rows]
+
+    @staticmethod
+    def _parse_log_time(value: str) -> datetime | None:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
+    def scrape_log_overview(
+        self, *, since: str = "", until: str = "", limit: int = 1000
+    ) -> dict[str, Any]:
+        """跨采集源的日志汇总：一次看清每个规则解析/入库/跳过/失败，并标出异常。
+
+        时间范围由调用方按本地时区换算后传入；不传表示全部。范围内没有日志的
+        已启用规则也会列出（runCount=0），避免“规则没跑”被漏掉。
+        """
+        since_at = self._parse_log_time(since)
+        until_at = self._parse_log_time(until)
+        limit = max(1, min(int(limit), 2000))
+        with self.db.session() as conn:
+            rows = conn.execute(
+                "SELECT * FROM custom_scrape_logs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
         logs: list[dict[str, Any]] = []
-        for r in rows:
-            try:
-                detail_logs = json.loads(r["logs_json"] or "[]")
-            except (TypeError, ValueError):
-                detail_logs = []
-            logs.append(
+        for row in rows:
+            log = self._log_row_to_dict(row)
+            started = self._parse_log_time(str(log.get("startedAt") or ""))
+            if since_at and (started is None or started < since_at):
+                continue
+            if until_at and (started is None or started >= until_at):
+                continue
+            logs.append(log)
+
+        enabled: dict[str, bool] = {}
+        names: dict[str, str] = {}
+        for item in self.custom.list_sources():
+            sid = str(item.get("id") or "")
+            if not sid:
+                continue
+            enabled[sid] = bool(item.get("enabled"))
+            names[sid] = str(item.get("name") or sid)
+
+        zero = {
+            "runCount": 0,
+            "listItemCount": 0,
+            "savedCount": 0,
+            "skippedCount": 0,
+            "tombstoneSkipped": 0,
+            "noMagnetSkipped": 0,
+            "detailFailedCount": 0,
+            "failedRuns": 0,
+            "runningRuns": 0,
+        }
+        buckets: dict[str, dict[str, Any]] = {}
+        totals = dict(zero)
+        for log in logs:
+            sid = str(log.get("sourceId") or "")
+            if not sid:
+                continue
+            bucket = buckets.get(sid)
+            if bucket is None:
+                bucket = {
+                    **zero,
+                    "sourceId": sid,
+                    "sourceName": str(log.get("sourceName") or ""),
+                    "lastStartedAt": "",
+                    "lastFinishedAt": "",
+                    "lastStatus": "",
+                    "lastMessage": "",
+                }
+                buckets[sid] = bucket
+            for key in (
+                "listItemCount",
+                "savedCount",
+                "skippedCount",
+                "tombstoneSkipped",
+                "noMagnetSkipped",
+                "detailFailedCount",
+            ):
+                bucket[key] += int(log.get(key) or 0)
+            bucket["runCount"] += 1
+            status_value = str(log.get("status") or "")
+            if status_value == "running":
+                bucket["runningRuns"] += 1
+            elif status_value != "ok":
+                bucket["failedRuns"] += 1
+            # 行已按 id 倒序，每个源第一次遇到的即最近一次
+            if not bucket["lastStartedAt"]:
+                bucket["lastStartedAt"] = str(log.get("startedAt") or "")
+                bucket["lastFinishedAt"] = str(log.get("finishedAt") or "")
+                bucket["lastStatus"] = status_value
+                bucket["lastMessage"] = str(log.get("message") or "")
+
+        for key in totals:
+            totals[key] = sum(int(bucket[key]) for bucket in buckets.values())
+
+        items: list[dict[str, Any]] = []
+        for sid, bucket in buckets.items():
+            problems: list[str] = []
+            if bucket["runningRuns"]:
+                problems.append(f"{bucket['runningRuns']} 次采集中")
+            if bucket["failedRuns"]:
+                problems.append(f"{bucket['failedRuns']} 次采集失败")
+            if bucket["detailFailedCount"]:
+                problems.append(f"{bucket['detailFailedCount']} 条详情/封面失败")
+            items.append(
                 {
-                    "id": int(r["id"]),
-                    "sourceId": r["source_id"],
-                    "sourceName": r["source_name"],
-                    "startedAt": r["started_at"],
-                    "finishedAt": r["finished_at"],
-                    "status": r["status"],
-                    "listItemCount": int(r["list_item_count"]),
-                    "savedCount": int(r["saved_count"]),
-                    "skippedCount": int(r["skipped_count"]),
-                    "tombstoneSkipped": int(r["tombstone_skipped"]),
-                    "noMagnetSkipped": int(r["no_magnet_skipped"]),
-                    "detailFailedCount": int(r["detail_failed_count"]),
-                    "message": r["message"],
-                    "logs": detail_logs if isinstance(detail_logs, list) else [],
+                    **bucket,
+                    "sourceName": bucket["sourceName"] or names.get(sid) or sid,
+                    "enabled": enabled.get(sid, True),
+                    "hasProblem": bool(bucket["failedRuns"] or bucket["detailFailedCount"]),
+                    "problemReason": "，".join(problems),
                 }
             )
-        return logs
+        # 已启用但范围内完全没有日志：提示未采集，避免规则静默失效被忽略
+        for sid, name in names.items():
+            if sid in buckets or not enabled.get(sid):
+                continue
+            items.append(
+                {
+                    **zero,
+                    "sourceId": sid,
+                    "sourceName": name,
+                    "lastStartedAt": "",
+                    "lastFinishedAt": "",
+                    "lastStatus": "",
+                    "lastMessage": "",
+                    "enabled": True,
+                    "hasProblem": True,
+                    "problemReason": "该时间范围内没有采集记录",
+                }
+            )
+
+        def sort_key(item: dict[str, Any]) -> tuple[int, int, str]:
+            if item["hasProblem"]:
+                rank = 0
+            elif item["runCount"]:
+                rank = 1
+            else:
+                rank = 2
+            return (rank, -int(item["runCount"]), str(item["lastStartedAt"]))
+
+        items.sort(key=sort_key)
+        return {
+            "since": since,
+            "until": until,
+            "totals": totals,
+            "sources": items,
+        }
 
     # ------------------------------------------------------------------
     # 采集失败条目队列：详情补抓 / 入库失败的条目单独留痕，可只重试这些条目

@@ -23,6 +23,28 @@ struct ScrapeLogsView: View {
         }
     }
 
+    /// 概览：跨规则一屏看清今天的数据与异常；明细：保留按源查看日志的方式
+    private enum ViewMode: String, CaseIterable {
+        case overview, detail
+
+        var title: String {
+            self == .overview ? "概览" : "明细"
+        }
+    }
+
+    private enum OverviewRange: String, CaseIterable {
+        case today, yesterday, week, all
+
+        var title: String {
+            switch self {
+            case .today: return "今天"
+            case .yesterday: return "昨天"
+            case .week: return "近 7 天"
+            case .all: return "全部"
+            }
+        }
+    }
+
     @State private var sources: [SourceItem] = []
     @State private var selectedSource: String?
     @State private var logs: [CustomScrapeLog] = []
@@ -30,6 +52,10 @@ struct ScrapeLogsView: View {
     @State private var filter: LogFilter = .all
     @State private var loading = false
     @State private var retrying = false
+    // 跨规则概览：默认展示，避免为了看整体情况反复切换规则
+    @State private var mode: ViewMode = .overview
+    @State private var range: OverviewRange = .today
+    @State private var overview: ScrapeLogOverviewResponse?
     // 放弃失败条目：一直失败时可以不再重试，直接入墓碑跳过
     @State private var abandoning = false
     @State private var confirmAbandonAll = false
@@ -102,29 +128,11 @@ struct ScrapeLogsView: View {
 
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        if !logs.isEmpty {
-                            summarySection
-                            trendSection
-                        }
-                        filterBar
-                        failureSection
-
-                        if let errorMessage {
-                            emptyState(icon: "exclamationmark.triangle", title: "加载失败", detail: errorMessage)
-                        } else if loading && logs.isEmpty {
-                            ProgressView().padding(.top, 80)
-                        } else if visibleLogs.isEmpty {
-                            emptyState(
-                                icon: "doc.text.magnifyingglass",
-                                title: logs.isEmpty ? "暂无采集日志" : "当前筛选下没有日志",
-                                detail: logs.isEmpty
-                                    ? "在首页采集一次后，这里会记录解析条数、入库条数、跳过与墓碑跳过的统计。"
-                                    : "切换上方筛选可以查看其它状态的日志。"
-                            )
+                        modePicker
+                        if mode == .overview {
+                            overviewContent
                         } else {
-                            ForEach(visibleLogs) { log in
-                                logCard(log)
-                            }
+                            detailContent
                         }
                     }
                     .padding(.horizontal, 14)
@@ -151,43 +159,60 @@ struct ScrapeLogsView: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            copyLogs()
+                    if mode == .overview {
+                        Menu {
+                            Button {
+                                copyLogs()
+                            } label: {
+                                Label("复制概览", systemImage: "doc.on.doc")
+                            }
+                            Button {
+                                Task { await reload() }
+                            } label: {
+                                Label("刷新", systemImage: "arrow.clockwise")
+                            }
                         } label: {
-                            Label("复制当前日志", systemImage: "doc.on.doc")
+                            Image(systemName: "ellipsis.circle")
                         }
-                        if customSources.isEmpty {
-                            Text("暂无自定义采集源")
-                        } else {
-                            Divider()
-                            ForEach(customSources) { source in
-                                Button {
-                                    selectedSource = source.id
-                                    Task { await reload() }
-                                } label: {
-                                    if source.id == selectedSource {
-                                        Label(source.name, systemImage: "checkmark")
-                                    } else {
-                                        Text(source.name)
+                    } else {
+                        Menu {
+                            Button {
+                                copyLogs()
+                            } label: {
+                                Label("复制当前日志", systemImage: "doc.on.doc")
+                            }
+                            if customSources.isEmpty {
+                                Text("暂无自定义采集源")
+                            } else {
+                                Divider()
+                                ForEach(customSources) { source in
+                                    Button {
+                                        selectedSource = source.id
+                                        Task { await reload() }
+                                    } label: {
+                                        if source.id == selectedSource {
+                                            Label(source.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(source.name)
+                                        }
                                     }
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "line.3.horizontal.decrease.circle")
+                                Text(currentSourceName)
+                                    .lineLimit(1)
+                            }
+                            .font(.footnote.weight(.semibold))
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "line.3.horizontal.decrease.circle")
-                            Text(currentSourceName)
-                                .lineLimit(1)
-                        }
-                        .font(.footnote.weight(.semibold))
+                        .disabled(customSources.isEmpty)
                     }
-                    .disabled(customSources.isEmpty)
                 }
             }
             .task { await bootstrap() }
-            .task(id: runningLogId) {
-                guard runningLogId != nil else { return }
+            .task(id: autoRefreshKey) {
+                guard hasRunningWork else { return }
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     if Task.isCancelled { break }
@@ -221,6 +246,274 @@ struct ScrapeLogsView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("这些条目将加入墓碑，之后采集和重试都不再处理。")
+            }
+        }
+    }
+
+    // MARK: - 概览（跨规则）
+
+    private var modePicker: some View {
+        HStack(spacing: 6) {
+            ForEach(ViewMode.allCases, id: \.self) { item in
+                Button {
+                    guard mode != item else { return }
+                    mode = item
+                    errorMessage = nil
+                    Task { await reload() }
+                } label: {
+                    Text(item.title)
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(mode == item ? Color.blue.opacity(0.55) : Color.white.opacity(0.06))
+                        .foregroundStyle(mode == item ? Color.white : Color.secondary)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var rangePicker: some View {
+        HStack(spacing: 6) {
+            ForEach(OverviewRange.allCases, id: \.self) { item in
+                Button {
+                    guard range != item else { return }
+                    range = item
+                    Task { await reload() }
+                } label: {
+                    Text(item.title)
+                        .font(.caption2.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(range == item ? Color.white.opacity(0.16) : Color.white.opacity(0.05))
+                        .foregroundStyle(range == item ? Color.white : Color.secondary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var overviewContent: some View {
+        rangePicker
+
+        if let overview {
+            overviewTotalsCard(overview)
+            if overview.sources.isEmpty {
+                emptyState(
+                    icon: "tray",
+                    title: "没有可展示的规则",
+                    detail: "还没有启用任何自定义采集规则。"
+                )
+            } else {
+                ForEach(overview.sources) { item in
+                    overviewRuleRow(item)
+                }
+            }
+        } else if let errorMessage {
+            emptyState(icon: "exclamationmark.triangle", title: "加载失败", detail: errorMessage)
+        } else if loading {
+            ProgressView()
+                .padding(.top, 60)
+                .frame(maxWidth: .infinity)
+        } else {
+            emptyState(
+                icon: "chart.bar.doc.horizontal",
+                title: "暂无概览数据",
+                detail: "采集一次后，这里会按规则汇总解析、入库、跳过与失败，异常规则会排在最前面。"
+            )
+        }
+    }
+
+    private func overviewTotalsCard(_ data: ScrapeLogOverviewResponse) -> some View {
+        let totals = data.totals
+        let problemCount = data.sources.filter { $0.hasProblem }.count
+        let skipped = totals.skippedCount + totals.tombstoneSkipped + totals.noMagnetSkipped
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("\(range.title)汇总", systemImage: "sum")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if problemCount > 0 {
+                    Text("\(problemCount) 个规则异常")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.15))
+                        .clipShape(Capsule())
+                } else {
+                    Text("\(data.sources.count) 个规则")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
+                spacing: 8
+            ) {
+                summaryMetric("采集次数", totals.runCount, .blue)
+                summaryMetric("解析", totals.listItemCount, .blue)
+                summaryMetric("入库", totals.savedCount, .green)
+                summaryMetric("跳过", skipped, .orange)
+                summaryMetric("详情失败", totals.detailFailedCount, .red)
+                summaryMetric("失败次数", totals.failedRuns, totals.failedRuns > 0 ? .red : .white.opacity(0.45))
+            }
+
+            if totals.runningRuns > 0 {
+                Text("\(totals.runningRuns) 个采集任务进行中，数据会持续更新")
+                    .font(.caption2)
+                    .foregroundStyle(Color.blue)
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private func overviewStatus(_ item: ScrapeOverviewSource) -> (text: String, color: Color) {
+        if item.runningRuns > 0 { return ("采集中", .blue) }
+        if item.failedRuns > 0 { return ("有失败", .red) }
+        if item.detailFailedCount > 0 { return ("有失败条目", .red) }
+        if item.runCount == 0 { return ("未采集", .white.opacity(0.45)) }
+        return ("正常", .green)
+    }
+
+    private func overviewRuleRow(_ item: ScrapeOverviewSource) -> some View {
+        let skipped = item.skippedCount + item.tombstoneSkipped + item.noMagnetSkipped
+        let status = overviewStatus(item)
+        return Button {
+            selectedSource = item.sourceId
+            mode = .detail
+            errorMessage = nil
+            Task { await reload() }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(status.color)
+                        .frame(width: 7, height: 7)
+                    Text(item.sourceName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(status.text)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(status.color)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(status.color.opacity(0.15))
+                        .clipShape(Capsule())
+                }
+
+                HStack(spacing: 0) {
+                    overviewMetric("解析", item.listItemCount, .white.opacity(0.78))
+                    overviewMetric("入库", item.savedCount, .green)
+                    overviewMetric("跳过", skipped, .orange)
+                    overviewMetric("失败", item.detailFailedCount, item.detailFailedCount > 0 ? .red : .white.opacity(0.5))
+                }
+
+                overviewRatioBar(saved: item.savedCount, skipped: skipped, failed: item.detailFailedCount)
+
+                if item.hasProblem {
+                    Text(item.problemReason)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.red.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if !item.lastStartedAt.isEmpty {
+                    Text("最近 \(Self.formatLogTime(item.lastStartedAt)) · \(statusLabel(item.lastStatus)) · \(item.runCount) 次采集")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(
+                        item.hasProblem ? Color.red.opacity(0.45) : Color.white.opacity(0.07),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func overviewMetric(_ title: String, _ value: Int, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Text("\(value)")
+                .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 入库 / 跳过 / 失败占比条，一眼看出这条规则的数据结构是否正常。
+    private func overviewRatioBar(saved: Int, skipped: Int, failed: Int) -> some View {
+        let total = max(saved + skipped + failed, 1)
+        return GeometryReader { proxy in
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(Color.green.opacity(0.85))
+                    .frame(width: proxy.size.width * CGFloat(saved) / CGFloat(total))
+                Rectangle()
+                    .fill(Color.orange.opacity(0.85))
+                    .frame(width: proxy.size.width * CGFloat(skipped) / CGFloat(total))
+                Rectangle()
+                    .fill(Color.red.opacity(0.85))
+                    .frame(width: proxy.size.width * CGFloat(failed) / CGFloat(total))
+            }
+            .clipShape(Capsule())
+        }
+        .frame(height: 4)
+        .background(Color.white.opacity(0.06).clipShape(Capsule()))
+    }
+
+    // MARK: - 明细（按规则）
+
+    @ViewBuilder
+    private var detailContent: some View {
+        if !logs.isEmpty {
+            summarySection
+            trendSection
+        }
+        filterBar
+        failureSection
+
+        if let errorMessage {
+            emptyState(icon: "exclamationmark.triangle", title: "加载失败", detail: errorMessage)
+        } else if loading && logs.isEmpty {
+            ProgressView()
+                .padding(.top, 80)
+                .frame(maxWidth: .infinity)
+        } else if visibleLogs.isEmpty {
+            emptyState(
+                icon: "doc.text.magnifyingglass",
+                title: logs.isEmpty ? "暂无采集日志" : "当前筛选下没有日志",
+                detail: logs.isEmpty
+                    ? "在首页采集一次后，这里会记录解析条数、入库条数、跳过与墓碑跳过的统计。"
+                    : "切换上方筛选可以查看其它状态的日志。"
+            )
+        } else {
+            ForEach(visibleLogs) { log in
+                logCard(log)
             }
         }
     }
@@ -430,9 +723,16 @@ struct ScrapeLogsView: View {
         }
     }
 
-    /// 正在采集的日志 ID：存在时按 2 秒轮询刷新，采集过程中也能看到统计变化
-    private var runningLogId: Int? {
-        logs.first(where: { $0.status == "running" })?.id
+    /// 是否有正在执行的采集：有就按 2 秒轮询，采集中也能看到统计变化
+    private var hasRunningWork: Bool {
+        if mode == .overview {
+            return overview?.sources.contains(where: { $0.runningRuns > 0 }) ?? false
+        }
+        return logs.contains(where: { $0.status == "running" })
+    }
+
+    private var autoRefreshKey: String {
+        "\(mode.rawValue)-\(hasRunningWork)-\(range.rawValue)"
     }
 
     @ViewBuilder
@@ -780,12 +1080,53 @@ struct ScrapeLogsView: View {
             }
             selectedSource = preferred ?? customSources.first?.id
         }
-        if selectedSource != nil {
-            await reload()
+        await reload()
+    }
+
+    /// 概览的时间范围按设备本地时区换算，后端只负责按时间过滤与聚合。
+    private func rangeBounds() -> (Date?, Date?) {
+        let calendar = Calendar.current
+        let now = Date()
+        switch range {
+        case .today:
+            let start = calendar.startOfDay(for: now)
+            return (start, calendar.date(byAdding: .day, value: 1, to: start))
+        case .yesterday:
+            let todayStart = calendar.startOfDay(for: now)
+            let start = calendar.date(byAdding: .day, value: -1, to: todayStart)
+            return (start, todayStart)
+        case .week:
+            let todayStart = calendar.startOfDay(for: now)
+            let start = calendar.date(byAdding: .day, value: -6, to: todayStart)
+            return (start, calendar.date(byAdding: .day, value: 1, to: todayStart))
+        case .all:
+            return (nil, nil)
         }
     }
 
     private func reload() async {
+        switch mode {
+        case .overview:
+            await reloadOverview()
+        case .detail:
+            await reloadDetail()
+        }
+    }
+
+    private func reloadOverview() async {
+        loading = true
+        errorMessage = nil
+        let bounds = rangeBounds()
+        do {
+            overview = try await api.fetchScrapeLogOverview(since: bounds.0, until: bounds.1)
+        } catch {
+            overview = nil
+            errorMessage = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func reloadDetail() async {
         guard let source = selectedSource else {
             logs = []
             failures = []
@@ -858,6 +1199,31 @@ struct ScrapeLogsView: View {
     }
 
     private func copyLogs() {
+        if mode == .overview {
+            guard let overview else {
+                banner = "当前没有可复制的概览"
+                return
+            }
+            let totals = overview.totals
+            let head = "\(range.title)：\(totals.runCount) 次采集，解析 \(totals.listItemCount)，"
+                + "入库 \(totals.savedCount)，失败 \(totals.failedRuns) 次 / 详情失败 \(totals.detailFailedCount) 条"
+            let rows = overview.sources.map { item -> String in
+                let skipped = item.skippedCount + item.tombstoneSkipped + item.noMagnetSkipped
+                var line = "\(item.sourceName)：\(item.runCount) 次，解析 \(item.listItemCount)，"
+                    + "入库 \(item.savedCount)，跳过 \(skipped)，失败 \(item.detailFailedCount)"
+                if item.hasProblem {
+                    line += "（\(item.problemReason)）"
+                }
+                return line
+            }
+            UIPasteboard.general.string = ([head] + rows).joined(separator: "\n")
+            banner = "概览已复制到剪贴板"
+            Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                banner = nil
+            }
+            return
+        }
         let text = visibleLogs
             .map { log in
                 let head = "[\(Self.formatLogTime(log.startedAt))] "

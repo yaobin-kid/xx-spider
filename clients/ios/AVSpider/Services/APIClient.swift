@@ -340,6 +340,23 @@ final class APIClient: ObservableObject {
         return resp.items
     }
 
+    /// 跨规则采集概览：传本地时区的起止时间，拿到范围内每个规则的解析/入库/跳过/失败。
+    func fetchScrapeLogOverview(since: Date?, until: Date?) async throws -> ScrapeLogOverviewResponse {
+        var query = URLComponents()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        var items: [URLQueryItem] = []
+        if let since {
+            items.append(URLQueryItem(name: "since", value: formatter.string(from: since)))
+        }
+        if let until {
+            items.append(URLQueryItem(name: "until", value: formatter.string(from: until)))
+        }
+        query.queryItems = items.isEmpty ? nil : items
+        let suffix = query.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await requestJSON(path: "/api/scrape/logs/overview\(suffix)")
+    }
+
     /// 采集实时进度：采集执行期间轮询，展示“第几页 / 第几条”。
     func fetchScrapeProgress() async throws -> ScrapeProgress {
         try await requestJSON(path: "/api/scrape/progress")

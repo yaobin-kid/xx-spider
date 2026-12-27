@@ -1384,6 +1384,106 @@ def test_interrupted_running_scrapes_are_closed_and_restarted(test_client: TestC
         assert any("自动重新采集" in line for line in logs[0]["logs"])
 
 
+def test_scrape_log_overview_aggregates_rules_and_flags_problems(
+    test_client: TestClient,
+) -> None:
+    """跨规则概览：按规则聚合、按时间过滤、异常规则优先展示。"""
+    headers = _login_headers(test_client)
+    ok_source = test_client.post(
+        "/api/custom-sources",
+        json={"name": "正常源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    ).json()["id"]
+    bad_source = test_client.post(
+        "/api/custom-sources",
+        json={"name": "异常源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    ).json()["id"]
+    idle_source = test_client.post(
+        "/api/custom-sources",
+        json={"name": "未跑源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    ).json()["id"]
+    disabled_source = test_client.post(
+        "/api/custom-sources",
+        json={"name": "禁用源", "enabled": False, "definition": DEFINITION},
+        headers=headers,
+    ).json()["id"]
+
+    movies = test_client.app.state.container.movies
+    movies._record_scrape_log(
+        ok_source,
+        "2026-12-27T02:00:00+00:00",
+        status="ok",
+        result={"listItemCount": 20, "savedCount": 10, "skippedCount": 8,
+                "tombstoneSkipped": 2, "noMagnetSkipped": 0, "detailFailedCount": 0},
+    )
+    movies._record_scrape_log(
+        ok_source,
+        "2026-12-27T06:00:00+00:00",
+        status="ok",
+        result={"listItemCount": 10, "savedCount": 5, "skippedCount": 5,
+                "tombstoneSkipped": 0, "noMagnetSkipped": 0, "detailFailedCount": 0},
+    )
+    movies._record_scrape_log(
+        bad_source,
+        "2026-12-27T03:00:00+00:00",
+        status="error",
+        message="详情页超时",
+        result={"listItemCount": 30, "savedCount": 0, "skippedCount": 0,
+                "tombstoneSkipped": 0, "noMagnetSkipped": 0, "detailFailedCount": 4},
+    )
+    # 范围外（昨天）的记录不应计入今天
+    movies._record_scrape_log(
+        bad_source,
+        "2026-12-26T03:00:00+00:00",
+        status="ok",
+        result={"listItemCount": 99, "savedCount": 99, "skippedCount": 0,
+                "tombstoneSkipped": 0, "noMagnetSkipped": 0, "detailFailedCount": 0},
+    )
+
+    resp = test_client.get(
+        "/api/scrape/logs/overview",
+        params={
+            "since": "2026-12-27T00:00:00+00:00",
+            "until": "2026-12-28T00:00:00+00:00",
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    totals = body["totals"]
+    assert totals["runCount"] == 3
+    assert totals["listItemCount"] == 60
+    assert totals["savedCount"] == 15
+    assert totals["skippedCount"] == 13
+    assert totals["tombstoneSkipped"] == 2
+    assert totals["detailFailedCount"] == 4
+    assert totals["failedRuns"] == 1
+
+    by_id = {item["sourceId"]: item for item in body["sources"]}
+    assert by_id[ok_source]["runCount"] == 2
+    assert by_id[ok_source]["hasProblem"] is False
+    assert by_id[ok_source]["lastStartedAt"].startswith("2026-12-27T06:00")
+
+    assert by_id[bad_source]["runCount"] == 1
+    assert by_id[bad_source]["hasProblem"] is True
+    assert "采集失败" in by_id[bad_source]["problemReason"]
+    assert "详情/封面失败" in by_id[bad_source]["problemReason"]
+    assert by_id[bad_source]["lastMessage"] == "详情页超时"
+
+    # 范围内没跑过的启用规则也要出现，提醒规则可能失效
+    assert by_id[idle_source]["runCount"] == 0
+    assert by_id[idle_source]["hasProblem"] is True
+    assert "没有采集记录" in by_id[idle_source]["problemReason"]
+    # 禁用规则不刷存在感
+    assert disabled_source not in by_id
+
+    # 异常规则优先，正常规则排最后
+    assert body["sources"][0]["sourceId"] == bad_source
+    assert body["sources"][-1]["sourceId"] == ok_source
+
+
 def test_code_normalize_rules_strip_fc2_ppv(test_client: TestClient) -> None:
     """番号归一化规则：先大写再按规则改写，FC2-PPV-5015048 收敛成 FC2-5015048。"""
     service = test_client.app.state.container.custom_scraper

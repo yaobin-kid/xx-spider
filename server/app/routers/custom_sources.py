@@ -19,6 +19,7 @@ from ..models import (
     CustomTestDetailRequest,
     CustomTestListRequest,
     ScrapeFailuresResponse,
+    ScrapeLogOverviewResponse,
     ScrapeRetryResponse,
     UserInfo,
 )
@@ -106,6 +107,31 @@ async def clear_custom_source_movies(
         source_id, created_from=createdFrom, created_to=createdTo
     )
     return {"ok": True, "deleted": deleted}
+
+
+@router.get("/scrape/logs/overview", response_model=ScrapeLogOverviewResponse)
+def scrape_logs_overview(
+    since: str = Query(default="", description="开始时间（ISO，含）"),
+    until: str = Query(default="", description="结束时间（ISO，不含）"),
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> ScrapeLogOverviewResponse:
+    """跨采集源的日志概览：按规则聚合解析/入库/跳过/失败，并标出异常规则。
+
+    客户端按本地时区算出 today 的起止时间传入，即可得到“今天各规则采集了多少”。
+    """
+    for value in (since, until):
+        if value:
+            try:
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="时间筛选格式不正确",
+                ) from exc
+    return ScrapeLogOverviewResponse.model_validate(
+        container.movies.scrape_log_overview(since=since, until=until)
+    )
 
 
 @router.get("/custom-sources/{source_id}/logs", response_model=CustomScrapeLogsResponse)
