@@ -16,6 +16,7 @@ from .services.movie_service import MovieService
 from .services.network_service import NetworkService
 from .services.plugin_manager import PluginManager
 from .services.scheduler_service import ScrapeScheduler
+from .services.site_cookie_service import SiteCookieService
 from .services.storage_service import StorageService
 
 
@@ -28,6 +29,7 @@ class AppContainer:
     auth: AuthService
     storage: StorageService
     network: NetworkService
+    site_cookies: SiteCookieService
     plugins: PluginManager
     custom_scraper: CustomScraperService
     movies: MovieService
@@ -41,8 +43,10 @@ def create_container(settings: Settings | None = None) -> AppContainer:
     auth = AuthService(db, cfg)
     storage = StorageService(cfg)
     network = NetworkService(db)
+    site_cookies = SiteCookieService(db)
+    network.site_cookies = site_cookies
     plugins = PluginManager(db, cfg)
-    custom_scraper = CustomScraperService(db, network)
+    custom_scraper = CustomScraperService(db, network, site_cookies)
     movies = MovieService(db, storage, network, plugins, custom_scraper)
     downloads = DownloadService(db, plugins, network)
     scheduler = ScrapeScheduler(network, movies)
@@ -52,6 +56,7 @@ def create_container(settings: Settings | None = None) -> AppContainer:
         auth=auth,
         storage=storage,
         network=network,
+        site_cookies=site_cookies,
         plugins=plugins,
         custom_scraper=custom_scraper,
         movies=movies,

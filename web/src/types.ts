@@ -159,6 +159,18 @@ export interface NetworkSettings {
   lastAutoScrapeMessage: string;
 }
 
+export interface SiteCookieEntry {
+  id: string;
+  name: string;
+  domain: string;
+  cookie: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SiteCookiePayload = Pick<SiteCookieEntry, "name" | "domain" | "cookie" | "enabled">;
+
 export interface NetworkTestResult {
   ok: boolean;
   latencyMs: number;

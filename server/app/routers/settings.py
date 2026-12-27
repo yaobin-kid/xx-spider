@@ -13,6 +13,7 @@ from ..models import (
     ScrapeProgressOut,
     ScrapeRunBatchRequest,
     ScrapeRunRequest,
+    SiteCookiePayload,
     UserInfo,
 )
 from ..services.plugin_manager import PluginError
@@ -38,6 +39,51 @@ def update_network_settings(
         return container.network.update_settings(payload)
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/cookies")
+def list_site_cookies(
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return {"items": container.site_cookies.list()}
+
+
+@router.post("/cookies", status_code=status.HTTP_201_CREATED)
+def create_site_cookie(
+    payload: SiteCookiePayload,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    try:
+        return container.site_cookies.create(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.put("/cookies/{item_id}")
+def update_site_cookie(
+    item_id: str,
+    payload: SiteCookiePayload,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    try:
+        return container.site_cookies.update(item_id, payload)
+    except ValueError as exc:
+        code = status.HTTP_404_NOT_FOUND if "不存在" in str(exc) else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+
+@router.delete("/cookies/{item_id}")
+def delete_site_cookie(
+    item_id: str,
+    _: UserInfo = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, bool]:
+    if not container.site_cookies.delete(item_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cookie 记录不存在")
+    return {"ok": True}
 
 
 @router.post("/settings/network/test-proxy")

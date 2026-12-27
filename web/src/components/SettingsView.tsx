@@ -7,6 +7,7 @@ import {
   createCustomSource,
   clearCustomSourceMovies,
   deleteCustomSource,
+  deleteSiteCookie,
   deleteTombstone,
   getNetworkSettings,
   getSavedToken,
@@ -15,11 +16,13 @@ import {
   listCustomScrapeLogs,
   listPlugins,
   listScrapeFailures,
+  listSiteCookies,
   listTombstones,
   normalizeMovieCodes,
   retryScrapeFailures,
   runScrape,
   runScrapeBatch,
+  saveSiteCookie,
   testFlareSolverrConnection,
   testProxyConnection,
   updateCustomSource,
@@ -35,6 +38,7 @@ import type {
   PluginSchemaField,
   ScrapeFailure,
   ScrapeProgress,
+  SiteCookieEntry,
   Tombstone,
 } from "../types";
 import { CustomSourceWizard, ScraperGuide } from "./CustomSourceWizard";
@@ -131,6 +135,10 @@ export function SettingsView({ onToast }: Props) {
   const [net, setNet] = useState<NetworkSettings | null>(null);
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [cookiesText, setCookiesText] = useState("");
+  const [siteCookies, setSiteCookies] = useState<SiteCookieEntry[]>([]);
+  const [editingCookieId, setEditingCookieId] = useState<string | null>(null);
+  const [cookieDraft, setCookieDraft] = useState({ name: "", domain: "", cookie: "", enabled: true });
+  const [savingCookie, setSavingCookie] = useState(false);
   const [siteProxiesText, setSiteProxiesText] = useState("");
   const [pluginConfigs, setPluginConfigs] = useState<Record<string, Record<string, unknown>>>({});
   const [pluginJsonFallback, setPluginJsonFallback] = useState<Record<string, string>>({});
@@ -274,10 +282,11 @@ export function SettingsView({ onToast }: Props) {
   };
 
   const loadAll = async () => {
-    const [n, p, cs] = await Promise.all([
+    const [n, p, cs, cookieResp] = await Promise.all([
       getNetworkSettings(),
       listPlugins(),
       listCustomSources(),
+      listSiteCookies(),
     ]);
     setNet(n);
     setCookiesText(
@@ -292,6 +301,7 @@ export function SettingsView({ onToast }: Props) {
     );
     setPlugins(p.items);
     setCustomSources(cs.items);
+    setSiteCookies(cookieResp.items);
     void loadFailureCounts(cs.items);
     const cfgMap: Record<string, Record<string, unknown>> = {};
     const jsonMap: Record<string, string> = {};
@@ -308,6 +318,56 @@ export function SettingsView({ onToast }: Props) {
     loadAll().catch((e) => onToast(e instanceof Error ? e.message : "读取配置失败"));
     void loadTombstones("");
   }, []);
+
+  const resetCookieDraft = () => {
+    setEditingCookieId(null);
+    setCookieDraft({ name: "", domain: "", cookie: "", enabled: true });
+  };
+
+  const handleSaveCookie = async () => {
+    if (!cookieDraft.domain.trim() || !cookieDraft.cookie.trim()) {
+      onToast("请填写站点域名和 Cookie");
+      return;
+    }
+    setSavingCookie(true);
+    try {
+      const saved = await saveSiteCookie(cookieDraft, editingCookieId || undefined);
+      setSiteCookies((items) => {
+        const rest = items.filter((item) => item.id !== saved.id);
+        return [...rest, saved].sort((a, b) => a.domain.localeCompare(b.domain));
+      });
+      resetCookieDraft();
+      onToast("站点 Cookie 已保存，采集时会按域名自动使用");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "保存 Cookie 失败");
+    } finally {
+      setSavingCookie(false);
+    }
+  };
+
+  const handleDeleteCookie = async (item: SiteCookieEntry) => {
+    if (!window.confirm(`删除 ${item.domain} 的 Cookie？之后采集该站点将不再自动携带。`)) return;
+    try {
+      await deleteSiteCookie(item.id);
+      setSiteCookies((items) => items.filter((entry) => entry.id !== item.id));
+      if (editingCookieId === item.id) resetCookieDraft();
+      onToast("站点 Cookie 已删除");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "删除 Cookie 失败");
+    }
+  };
+
+  const handleToggleCookie = async (item: SiteCookieEntry) => {
+    try {
+      const saved = await saveSiteCookie(
+        { name: item.name, domain: item.domain, cookie: item.cookie, enabled: !item.enabled },
+        item.id
+      );
+      setSiteCookies((items) => items.map((entry) => (entry.id === item.id ? saved : entry)));
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "更新 Cookie 状态失败");
+    }
+  };
 
   const persistNetwork = async (overrides: Partial<NetworkSettings>, successMsg: string) => {
     if (!net) return;
@@ -1585,6 +1645,118 @@ export function SettingsView({ onToast }: Props) {
                 value={cookiesText}
                 onChange={(e) => setCookiesText(e.target.value)}
               />
+            </div>
+          </div>
+
+          <div className="cookie-manager">
+            <div className="cookie-manager-head">
+              <div>
+                <strong>站点 Cookie 管理器</strong>
+                <p>
+                  按请求域名自动匹配，采集规则无需再填写。填根域名即可覆盖子域；规则内手填 Cookie 仍优先。
+                </p>
+              </div>
+              <span>{siteCookies.filter((item) => item.enabled).length} 个站点启用</span>
+            </div>
+
+            {siteCookies.length > 0 && (
+              <div className="cookie-list">
+                {siteCookies.map((item) => (
+                  <div className={`cookie-row ${item.enabled ? "" : "is-disabled"}`} key={item.id}>
+                    <label className="cookie-toggle" title={item.enabled ? "停用" : "启用"}>
+                      <input
+                        type="checkbox"
+                        checked={item.enabled}
+                        onChange={() => handleToggleCookie(item)}
+                      />
+                    </label>
+                    <div className="cookie-site">
+                      <strong>{item.domain}</strong>
+                      <span>{item.name || "未命名站点"}</span>
+                    </div>
+                    <span className={`cookie-state ${item.enabled ? "is-on" : ""}`}>
+                      {item.enabled ? "自动使用" : "已停用"}
+                    </span>
+                    <div className="cookie-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setEditingCookieId(item.id);
+                          setCookieDraft({
+                            name: item.name,
+                            domain: item.domain,
+                            cookie: item.cookie,
+                            enabled: item.enabled,
+                          });
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => handleDeleteCookie(item)}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="cookie-editor">
+              <div className="form-grid">
+                <div className="field">
+                  <label>站点名称（可选）</label>
+                  <input
+                    placeholder="例如：某采集站"
+                    value={cookieDraft.name}
+                    onChange={(e) => setCookieDraft({ ...cookieDraft, name: e.target.value })}
+                  />
+                </div>
+                <div className="field">
+                  <label>站点域名或完整网址</label>
+                  <input
+                    placeholder="example.com 或 https://www.example.com/"
+                    value={cookieDraft.domain}
+                    onChange={(e) => setCookieDraft({ ...cookieDraft, domain: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label>Cookie（从浏览器请求头复制，分号分隔）</label>
+                <textarea
+                  rows={3}
+                  placeholder="sessionid=...; cf_clearance=..."
+                  value={cookieDraft.cookie}
+                  onChange={(e) => setCookieDraft({ ...cookieDraft, cookie: e.target.value })}
+                />
+              </div>
+              <div className="cookie-editor-actions">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cookieDraft.enabled}
+                    onChange={(e) => setCookieDraft({ ...cookieDraft, enabled: e.target.checked })}
+                  />
+                  启用并自动用于匹配站点
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={savingCookie}
+                  onClick={handleSaveCookie}
+                >
+                  {savingCookie ? "保存中..." : editingCookieId ? "保存修改" : "添加站点 Cookie"}
+                </button>
+                {editingCookieId && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={resetCookieDraft}>
+                    取消编辑
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 

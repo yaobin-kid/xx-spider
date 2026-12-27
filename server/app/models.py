@@ -161,6 +161,14 @@ class CfBypassConfig(BaseModel):
     retries: int = 2
 
 
+class SiteCookiePayload(BaseModel):
+    name: str = ""
+    # 可填 example.com 或完整网址；自动匹配该域及其子域
+    domain: str
+    cookie: str
+    enabled: bool = True
+
+
 class NetworkSettingsPayload(BaseModel):
     proxyUrl: str = ""
     timeoutMs: int = 20000

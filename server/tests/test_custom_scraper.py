@@ -1131,6 +1131,134 @@ def test_lint_warns_js_preprocess_needs_playwright(test_client: TestClient) -> N
     assert any("FlareSolverr" in i.message for i in script_issues)
 
 
+def test_js_preprocess_null_click_error_is_actionable() -> None:
+    """querySelector 返回 null 后 click 的浏览器异常要定位到用户脚本行。"""
+    from server.app.services.browser_renderer import format_page_script_error
+
+    exc = Exception(
+        "Page.evaluate: TypeError: Cannot read properties of null (reading 'click') "
+        "at eval (eval at evaluate (:377:30), <anonymous>:2:54)"
+    )
+    message = format_page_script_error(exc)
+    assert "脚本第 1 行" in message
+    assert "?.click()" in message
+    assert "渲染后自动点击" in message
+
+
+def test_lint_warns_unsafe_js_click(test_client: TestClient) -> None:
+    service = test_client.app.state.container.custom_scraper
+    definition = CustomSourceDefinition.model_validate(
+        {
+            **DEFINITION,
+            "detail": {
+                **DEFINITION["detail"],
+                "script": "document.querySelector('.show-more').click();",
+            },
+        }
+    )
+    issues = service.lint_definition(definition)
+    assert any(i.field == "detail.script" and "?." in i.message for i in issues)
+
+
+def test_site_cookie_manager_crud_and_domain_matching(test_client: TestClient) -> None:
+    headers = _login_headers(test_client)
+    created = test_client.post(
+        "/api/cookies",
+        json={
+            "name": "主站",
+            "domain": "https://www.mock.local/path",
+            "cookie": "session=abc; theme=dark",
+            "enabled": True,
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    item = created.json()
+    assert item["domain"] == "mock.local"
+
+    service = test_client.app.state.container.site_cookies
+    assert service.cookies_for_url("https://sub.mock.local/list") == {
+        "session": "abc",
+        "theme": "dark",
+    }
+    assert service.cookies_for_url("https://other.local/") == {}
+
+    specific = test_client.post(
+        "/api/cookies",
+        json={"domain": "sub.mock.local", "cookie": "session=specific", "enabled": True},
+        headers=headers,
+    )
+    assert specific.status_code == 201
+    # 多条都匹配时使用域名更精确的一条
+    assert service.cookies_for_url("https://sub.mock.local/") == {"session": "specific"}
+
+    disabled = test_client.put(
+        f"/api/cookies/{item['id']}",
+        json={"name": "主站", "domain": "mock.local", "cookie": "session=abc", "enabled": False},
+        headers=headers,
+    )
+    assert disabled.status_code == 200
+    assert service.cookies_for_url("https://mock.local/") == {}
+    assert test_client.delete(f"/api/cookies/{item['id']}", headers=headers).status_code == 200
+    assert test_client.delete(
+        f"/api/cookies/{specific.json()['id']}", headers=headers
+    ).status_code == 200
+
+
+def test_scraper_uses_cookie_manager_and_rule_override(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = _login_headers(test_client)
+    created = test_client.post(
+        "/api/cookies",
+        json={"domain": "mock.local", "cookie": "session=manager; managerOnly=yes"},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    service = test_client.app.state.container.custom_scraper
+    definition = CustomSourceDefinition.model_validate(
+        {
+            **DEFINITION,
+            "network": {"retries": 0, "cookie": "session=rule"},
+            "behavior": {"minDelayMs": 0, "maxDelayMs": 0},
+        }
+    )
+    captured: dict[str, Any] = {}
+
+    class FakeResponse:
+        status_code = 200
+        text = "ok"
+        headers: dict[str, str] = {}
+        url = "https://www.mock.local/list"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def request(self, *args: Any, **kwargs: Any) -> FakeResponse:
+            return FakeResponse()
+
+    monkeypatch.setattr("server.app.services.custom_scraper_service.httpx.AsyncClient", FakeClient)
+    text = asyncio.run(
+        service._fetch_text(
+            "https://www.mock.local/list",
+            source_key="custom_cookie",
+            definition=definition,
+        )
+    )
+    assert text == "ok"
+    assert captured["cookies"] == {"session": "rule", "managerOnly": "yes"}
+
+
 def test_code_normalize_rules_strip_fc2_ppv(test_client: TestClient) -> None:
     """番号归一化规则：先大写再按规则改写，FC2-PPV-5015048 收敛成 FC2-5015048。"""
     service = test_client.app.state.container.custom_scraper

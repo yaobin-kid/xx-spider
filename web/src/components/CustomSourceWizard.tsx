@@ -1491,6 +1491,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
                 浏览器渲染（含上面的点击）完成后先执行这段 JS 改写 DOM，
                 执行完再取最终 HTML 跑下面的字段与磁力规则。
                 直接写语句即可，支持 await；需要 Playwright 渲染，脚本报错会直接提示原因。
+                点击可能不存在的元素时必须写 <code>querySelector(...)?.click()</code>，不要直接调用 <code>.click()</code>。
               </span>
             </div>
             <textarea
@@ -1500,6 +1501,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               placeholder={
                 "// 例：删掉干扰节点、把内容重新挂到选择器能命中的结构里\n" +
                 "await new Promise((r) => setTimeout(r, 800));\n" +
+                "document.querySelector('.show-more')?.click();\n" +
                 "document.querySelectorAll('.ad, .popup').forEach((el) => el.remove());"
               }
               value={definition.detail.script || ""}
@@ -2279,7 +2281,7 @@ export function CustomSourceWizard({ onToast, onSaved, editing }: Props) {
               </p>
             </div>
             <div className="field">
-              <label>Cookie（分号分隔 key=value）</label>
+              <label>Cookie 覆盖（通常留空，由「设置 → 网络 → 站点 Cookie 管理器」自动匹配）</label>
               <textarea
                 rows={2}
                 value={definition.network.cookie}

@@ -54,13 +54,58 @@ struct ScrapeLogsView: View {
         }
     }
 
+    private struct LogSummary {
+        var parsed = 0
+        var saved = 0
+        var skipped = 0
+        var tombstone = 0
+        var noMagnet = 0
+        var detailFailed = 0
+    }
+
+    /// 汇总始终基于当前采集源的全部日志，不随状态筛选变化。
+    private var summary: LogSummary {
+        logs.reduce(into: LogSummary()) { result, log in
+            result.parsed += log.listItemCount
+            result.saved += log.savedCount
+            result.skipped += log.skippedCount
+            result.tombstone += log.tombstoneSkipped
+            result.noMagnet += log.noMagnetSkipped
+            result.detailFailed += log.detailFailedCount
+        }
+    }
+
+    /// 后端按时间倒序返回，图表恢复为左旧右新，最多展示最近 10 次。
+    private var trendLogs: [CustomScrapeLog] {
+        Array(logs.prefix(10).reversed())
+    }
+
+    private func combinedSkipCount(for log: CustomScrapeLog) -> Int {
+        log.skippedCount + log.tombstoneSkipped + log.noMagnetSkipped
+    }
+
+    private func trendBarTotal(_ log: CustomScrapeLog) -> Int {
+        max(
+            log.listItemCount,
+            log.savedCount + combinedSkipCount(for: log) + log.detailFailedCount
+        )
+    }
+
+    private var trendMaximum: Int {
+        max(trendLogs.map { trendBarTotal($0) }.max() ?? 0, 1)
+    }
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .top) {
                 Color(red: 0.04, green: 0.05, blue: 0.08).ignoresSafeArea()
 
                 ScrollView {
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(spacing: 12) {
+                        if !logs.isEmpty {
+                            summarySection
+                            trendSection
+                        }
                         filterBar
                         failureSection
 
@@ -178,6 +223,178 @@ struct ScrapeLogsView: View {
                 Text("这些条目将加入墓碑，之后采集和重试都不再处理。")
             }
         }
+    }
+
+    // MARK: - 汇总与趋势
+
+    private var summarySection: some View {
+        let totals = summary
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("最近日志汇总", systemImage: "sum")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("共 \(logs.count) 次")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
+                spacing: 8
+            ) {
+                summaryMetric("总解析", totals.parsed, .blue)
+                summaryMetric("入库", totals.saved, .green)
+                summaryMetric("已存在", totals.skipped, .orange)
+                summaryMetric("墓碑", totals.tombstone, .orange.opacity(0.75))
+                summaryMetric("无磁力", totals.noMagnet, .yellow)
+                summaryMetric("详情失败", totals.detailFailed, .red)
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private func summaryMetric(_ title: String, _ value: Int, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text("\(value)")
+                .font(.system(size: 20, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(Color.black.opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var trendSection: some View {
+        let chartLogs = trendLogs
+        let maximum = trendMaximum
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("最近 \(chartLogs.count) 次采集", systemImage: "chart.bar.fill")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("左旧右新")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 12) {
+                chartLegend("入库", .green)
+                chartLegend("跳过", .orange)
+                chartLegend("失败", .red)
+                chartLegend("其他", .white.opacity(0.22))
+                Spacer(minLength: 0)
+            }
+
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(chartLogs) { log in
+                    trendBar(log, maximum: maximum)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1)
+        )
+    }
+
+    private func chartLegend(_ title: String, _ color: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 5, height: 5)
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func trendBar(_ log: CustomScrapeLog, maximum: Int) -> some View {
+        let skipped = combinedSkipCount(for: log)
+        let total = trendBarTotal(log)
+        let other = max(0, total - log.savedCount - skipped - log.detailFailedCount)
+        return VStack(spacing: 5) {
+            Text("\(log.listItemCount)")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.65))
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+
+            GeometryReader { proxy in
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color.white.opacity(0.035))
+
+                    VStack(spacing: 0) {
+                        chartSegment(
+                            count: other,
+                            maximum: maximum,
+                            height: proxy.size.height,
+                            color: .white.opacity(0.22)
+                        )
+                        chartSegment(
+                            count: log.detailFailedCount,
+                            maximum: maximum,
+                            height: proxy.size.height,
+                            color: .red.opacity(0.9)
+                        )
+                        chartSegment(
+                            count: skipped,
+                            maximum: maximum,
+                            height: proxy.size.height,
+                            color: .orange.opacity(0.9)
+                        )
+                        chartSegment(
+                            count: log.savedCount,
+                            maximum: maximum,
+                            height: proxy.size.height,
+                            color: .green.opacity(0.9)
+                        )
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+            }
+            .frame(height: 92)
+
+            Text(log.status == "running" ? "进行中" : Self.formatChartTime(log.startedAt))
+                .font(.system(size: 8, weight: .medium, design: .monospaced))
+                .foregroundStyle(log.status == "running" ? Color.blue : Color.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(
+            "\(Self.formatLogTime(log.startedAt))，解析 \(log.listItemCount)，入库 \(log.savedCount)，跳过 \(skipped)，详情失败 \(log.detailFailedCount)"
+        ))
+    }
+
+    private func chartSegment(
+        count: Int,
+        maximum: Int,
+        height: CGFloat,
+        color: Color
+    ) -> some View {
+        Rectangle()
+            .fill(color)
+            .frame(height: count > 0 ? height * CGFloat(count) / CGFloat(maximum) : 0)
     }
 
     // MARK: - 筛选与失败条目
@@ -328,18 +545,7 @@ struct ScrapeLogsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            FlowLayout(spacing: 6) {
-                statChip("解析 \(log.listItemCount)")
-                statChip("入库 \(log.savedCount)")
-                statChip("已存在 \(log.skippedCount)")
-                statChip("墓碑跳过 \(log.tombstoneSkipped)")
-                if log.noMagnetSkipped > 0 {
-                    statChip("无磁力 \(log.noMagnetSkipped)")
-                }
-                if log.detailFailedCount > 0 {
-                    statChip("详情失败 \(log.detailFailedCount)")
-                }
-            }
+            logStatsTable(log)
 
             if !log.message.isEmpty {
                 Text(log.message)
@@ -373,6 +579,59 @@ struct ScrapeLogsView: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.white.opacity(0.07), lineWidth: 1)
         )
+    }
+
+    /// 两列指标、三行固定表格，0 也展示，避免不同日志之间位置跳动。
+    private func logStatsTable(_ log: CustomScrapeLog) -> some View {
+        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            GridRow {
+                tableTitle("总解析")
+                tableValue(log.listItemCount, .blue)
+                tableTitle("入库")
+                    .padding(.leading, 6)
+                tableValue(log.savedCount, .green)
+            }
+            Divider()
+                .gridCellColumns(4)
+                .opacity(0.25)
+            GridRow {
+                tableTitle("已存在")
+                tableValue(log.skippedCount, .orange)
+                tableTitle("墓碑")
+                    .padding(.leading, 6)
+                tableValue(log.tombstoneSkipped, .orange.opacity(0.75))
+            }
+            Divider()
+                .gridCellColumns(4)
+                .opacity(0.25)
+            GridRow {
+                tableTitle("无磁力")
+                tableValue(log.noMagnetSkipped, .yellow)
+                tableTitle("详情失败")
+                    .padding(.leading, 6)
+                tableValue(log.detailFailedCount, .red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color.black.opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func tableTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(width: 52, alignment: .leading)
+    }
+
+    private func tableValue(_ value: Int, _ color: Color) -> some View {
+        Text("\(value)")
+            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(minWidth: 34, alignment: .trailing)
     }
 
     /// 明细日志：按「第 X/Y 页」分组，每行带状态圆点与 [序号/总数] 徽标，等宽显示方便扫读。
@@ -488,16 +747,6 @@ struct ScrapeLogsView: View {
         case .skip: return Color.orange.opacity(0.85)
         case .info: return Color.white.opacity(0.72)
         }
-    }
-
-    private func statChip(_ text: String) -> some View {
-        Text(text)
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.85))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Color.blue.opacity(0.16))
-            .clipShape(Capsule())
     }
 
     private func emptyState(icon: String, title: String, detail: String) -> some View {
@@ -658,6 +907,11 @@ struct ScrapeLogsView: View {
             return String(iso.prefix(16)).replacingOccurrences(of: "T", with: " ")
         }
         return localDisplay.string(from: date)
+    }
+
+    static func formatChartTime(_ iso: String) -> String {
+        let display = formatLogTime(iso)
+        return display.count > 5 ? String(display.suffix(5)) : display
     }
 
     /// 采集耗时：用开始/结束时间算出来，不用额外存字段

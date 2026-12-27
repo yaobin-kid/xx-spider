@@ -50,6 +50,8 @@ class NetworkService:
 
     def __init__(self, db: Database) -> None:
         self.db = db
+        # 由容器注入，避免网络服务反向依赖容器
+        self.site_cookies: Any | None = None
         # host+通道 → 失效截止时间，连接类错误才记录
         self._channel_down: dict[str, float] = {}
         self._ensure_defaults()
@@ -244,6 +246,7 @@ class NetworkService:
         solver_url: str,
         proxy_url: str = "",
         timeout_ms: int = 45000,
+        cookies: dict[str, str] | None = None,
     ) -> tuple[str, dict[str, str], str]:
         """Call FlareSolverr /v1 API to bypass Cloudflare challenge and capture cookies/UA."""
         payload: dict[str, Any] = {
@@ -253,6 +256,10 @@ class NetworkService:
         }
         if proxy_url:
             payload["proxy"] = {"url": proxy_url}
+        if cookies:
+            payload["cookies"] = [
+                {"name": name, "value": value} for name, value in cookies.items()
+            ]
 
         async with httpx.AsyncClient(timeout=max(timeout_ms / 1000.0, 35.0)) as client:
             resp = await client.post(solver_url, json=payload)
@@ -280,6 +287,7 @@ class NetworkService:
         *,
         referer: str = "",
         accept: str = IMAGE_ACCEPT,
+        url: str = "",
     ) -> tuple[dict[str, str], dict[str, str]]:
         """构造请求头与 Cookie：采集源自己的 UA/Cookie 优先，最后兜底浏览器 UA。"""
         definition = self._custom_source_definition(source_id)
@@ -302,7 +310,10 @@ class NetworkService:
                 effective_referer = base_url.rstrip("/") + "/"
         if effective_referer:
             headers["Referer"] = effective_referer
-        cookies = dict(cf.get("cookies") or {})
+        # 管理器负责站点 Cookie；CF 会话只补缺，规则内手填值拥有最高优先级。
+        cookies = self.site_cookies.cookies_for_url(url) if self.site_cookies and url else {}
+        for name, value in dict(cf.get("cookies") or {}).items():
+            cookies.setdefault(str(name), str(value))
         # 采集源里手填的 Cookie 字符串（a=b; c=d）也一并带上，部分图床要会话才能取图
         for part in str(network.get("cookie") or "").split(";"):
             name, sep, value = part.partition("=")
@@ -344,7 +355,7 @@ class NetworkService:
                 f"代理 {re.sub(r'//[^/@]+@', '//***@', proxy_url)}" if proxy_url else "直连"
             )
             headers, cookies = self._source_headers(
-                source_id, cf, referer=referer, accept=IMAGE_ACCEPT
+                source_id, cf, referer=referer, accept=IMAGE_ACCEPT, url=url
             )
 
             for _ in range(retries):
@@ -414,7 +425,7 @@ class NetworkService:
         retries = max(int(cf.get("retries", 2)), 1)
 
         headers, cookies = self._source_headers(
-            source_id, cf, referer=referer, accept=HTML_ACCEPT
+            source_id, cf, referer=referer, accept=HTML_ACCEPT, url=url
         )
 
         last_exc: Exception | None = None

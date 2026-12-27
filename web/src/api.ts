@@ -18,6 +18,8 @@ import type {
   ScrapeRetryResult,
   SimilarGroupsResponse,
   SimilarMoviesResponse,
+  SiteCookieEntry,
+  SiteCookiePayload,
   TombstoneListResponse,
   UserInfo,
 } from "./types";
@@ -112,6 +114,24 @@ export function changePassword(oldPassword: string, newPassword: string): Promis
 
 export function getSources(): Promise<{ items: Array<{ id: string; name: string }> }> {
   return request("/api/sources");
+}
+
+export function listSiteCookies(): Promise<{ items: SiteCookieEntry[] }> {
+  return request("/api/cookies");
+}
+
+export function saveSiteCookie(
+  payload: SiteCookiePayload,
+  id?: string
+): Promise<SiteCookieEntry> {
+  return request(id ? `/api/cookies/${encodeURIComponent(id)}` : "/api/cookies", {
+    method: id ? "PUT" : "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSiteCookie(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/cookies/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function listMovies(params: {

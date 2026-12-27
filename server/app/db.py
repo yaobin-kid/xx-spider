@@ -42,6 +42,16 @@ CREATE TABLE IF NOT EXISTS plugin_configs (
     PRIMARY KEY (kind, plugin_id)
 );
 
+CREATE TABLE IF NOT EXISTS site_cookies (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    domain TEXT NOT NULL UNIQUE,
+    cookie TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS movies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id TEXT NOT NULL,

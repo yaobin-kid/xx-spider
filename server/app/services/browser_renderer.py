@@ -7,6 +7,7 @@ FlareSolverr 是外部服务；Playwright 在应用进程内直接驱动 Chromiu
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -85,6 +86,29 @@ def playwright_available() -> bool:
     except Exception:  # noqa: BLE001 - 依赖缺失时降级
         return False
     return True
+
+
+def format_page_script_error(exc: Exception) -> str:
+    """把 Playwright 的 JS 异常翻译成脚本行号和可操作的修复建议。"""
+    raw = str(exc)
+    message = raw.split(" at ", 1)[0].removeprefix("Page.evaluate:").strip()
+    match = re.search(r"<anonymous>:(\d+):(\d+)", raw)
+    location = ""
+    if match:
+        # 包装器第一行是 async () => {，所以浏览器行号减 1 才是用户脚本行号
+        location = f"（脚本第 {max(1, int(match.group(1)) - 1)} 行）"
+    if "Cannot read properties of null" in message and "reading 'click'" in message:
+        return (
+            f"JS 预处理执行失败{location}：没有找到要点击的元素，不能直接对 null 调用 click()。"
+            "请改成 document.querySelector('选择器')?.click()，"
+            "或改用上面的「渲染后自动点击」规则。"
+        )
+    if "Cannot read properties of null" in message:
+        return (
+            f"JS 预处理执行失败{location}：选择器没有匹配到元素。"
+            "读取属性或调用方法前请使用可选链（?.）或先判断元素是否存在。"
+        )
+    return f"JS 预处理执行失败{location}: {message}"
 
 
 async def render_with_playwright(
@@ -176,7 +200,7 @@ async def render_with_playwright(
                         # 用户脚本按“函数体”执行：可以直接写语句，也可以用 await
                         await page.evaluate(f"async () => {{\n{script}\n}}")
                     except Exception as exc:  # noqa: BLE001 - 转成可读错误交给前台
-                        raise RuntimeError(f"JS 预处理执行失败: {exc}") from exc
+                        raise RuntimeError(format_page_script_error(exc)) from exc
                 html = await page.content()
                 cookies_map = {c["name"]: c["value"] for c in await context.cookies()}
                 ua = await page.evaluate("navigator.userAgent") or user_agent

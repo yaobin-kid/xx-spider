@@ -2096,6 +2096,130 @@ th {
   right: 22px;
 }
 
+.cookie-manager {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.cookie-manager-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.cookie-manager-head p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.cookie-manager-head > span {
+  flex: none;
+  color: var(--primary);
+  font-size: 12px;
+}
+
+.cookie-list {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cookie-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.cookie-row.is-disabled {
+  opacity: 0.58;
+}
+
+.cookie-toggle,
+.cookie-toggle input,
+.cookie-editor-actions label,
+.cookie-editor-actions input {
+  width: auto;
+  margin: 0;
+}
+
+.cookie-site {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cookie-site strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+}
+
+.cookie-site span,
+.cookie-state {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cookie-state {
+  flex: none;
+}
+
+.cookie-state.is-on {
+  color: var(--success, #22c55e);
+}
+
+.cookie-actions,
+.cookie-editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cookie-editor {
+  padding: 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+}
+
+.cookie-editor-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.cookie-editor-actions label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .cookie-row {
+    flex-wrap: wrap;
+  }
+  .cookie-state {
+    margin-left: auto;
+  }
+  .cookie-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
 /* 相关推荐 / 相似影片卡片 */
 .similar-grid {
   display: grid;

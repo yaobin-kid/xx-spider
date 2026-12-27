@@ -47,6 +47,7 @@ from ..models import (
 )
 from .browser_renderer import playwright_available, render_with_playwright
 from .network_service import NetworkService
+from .site_cookie_service import SiteCookieService
 
 logger = logging.getLogger(__name__)
 
@@ -441,9 +442,15 @@ def site_group_key(url: str) -> str:
 class CustomScraperService:
     """CRUD plus execution for user-defined web scrapers."""
 
-    def __init__(self, db: Database, network: NetworkService) -> None:
+    def __init__(
+        self,
+        db: Database,
+        network: NetworkService,
+        cookie_manager: SiteCookieService | None = None,
+    ) -> None:
         self.db = db
         self.network = network
+        self.cookie_manager = cookie_manager
         self._throttles: dict[str, _Throttle] = {}
 
     # ------------------------------------------------------------------
@@ -698,7 +705,11 @@ class CustomScraperService:
                 if not solver_url:
                     raise RuntimeError("未配置求解地址（设置 → 网络）")
                 html, cookies, ua = await self.network.solve_with_flaresolverr(
-                    url, solver_url=solver_url, proxy_url=proxy_url, timeout_ms=timeout_ms
+                    url,
+                    solver_url=solver_url,
+                    proxy_url=proxy_url,
+                    timeout_ms=timeout_ms,
+                    cookies=cookies,
                 )
                 if not html.strip():
                     raise RuntimeError("返回了空页面")
@@ -733,7 +744,9 @@ class CustomScraperService:
         headers = self._build_headers(definition, referer)
         if extra_headers:
             headers.update({str(k): str(v) for k, v in extra_headers.items()})
-        cookies = self._parse_cookie(net.cookie)
+        # Cookie 管理器按请求域名自动匹配；规则内手填 Cookie 优先级更高。
+        cookies = self.cookie_manager.cookies_for_url(url) if self.cookie_manager else {}
+        cookies.update(self._parse_cookie(net.cookie))
         cf = (self.network.get_raw_settings().get("cfBypass") or {})
         cf_cookies = cf.get("cookies") or {}
         if isinstance(cf_cookies, dict):
@@ -1057,6 +1070,13 @@ class CustomScraperService:
                     "detail.script",
                     "渲染引擎被固定为 FlareSolverr，它不会执行 JS 预处理："
                     "请把引擎改成 auto 或 playwright。",
+                )
+            if has_script and re.search(r"querySelector\s*\([^;\n]+\)\s*\.\s*click\s*\(", detail.script):
+                add(
+                    "warning",
+                    "detail.script",
+                    "脚本里有 querySelector(...).click()：元素不存在时会因 null 报错。"
+                    "建议改成 querySelector(...)?.click()，或使用「渲染后自动点击」规则。",
                 )
 
         return issues
