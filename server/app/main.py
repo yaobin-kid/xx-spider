@@ -22,12 +22,15 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # 上次进程遗留的 running 日志先收尾，并在后台自动重跑仍启用的规则。
+        container.movies.start_interrupted_scrape_recovery()
         if container.settings.enable_scheduler:
             container.scheduler.start()
         try:
             yield
         finally:
             await container.scheduler.stop()
+            await container.movies.stop_interrupted_scrape_recovery()
 
     app = FastAPI(
         title="AVSpider Core Server",

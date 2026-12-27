@@ -1341,6 +1341,49 @@ def test_scraper_uses_cookie_manager_and_rule_override(
     assert captured["cookies"] == {"session": "rule", "managerOnly": "yes"}
 
 
+def test_interrupted_running_scrapes_are_closed_and_restarted(test_client: TestClient) -> None:
+    """容器重启：旧 running 日志标记中断，仍启用的源按批量分组规则自动重跑。"""
+    headers = _login_headers(test_client)
+    enabled = test_client.post(
+        "/api/custom-sources",
+        json={"name": "待恢复源", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    ).json()
+    disabled = test_client.post(
+        "/api/custom-sources",
+        json={"name": "禁用源", "enabled": False, "definition": DEFINITION},
+        headers=headers,
+    ).json()
+    movies = test_client.app.state.container.movies
+    enabled_log = movies._start_scrape_log(enabled["id"], utc_now_iso())
+    disabled_log = movies._start_scrape_log(disabled["id"], utc_now_iso())
+    assert enabled_log and disabled_log
+
+    captured: dict[str, Any] = {}
+
+    async def fake_batch(source_ids: list[str], **kwargs: Any) -> dict[str, Any]:
+        captured["sourceIds"] = source_ids
+        captured["kwargs"] = kwargs
+        return {"message": "恢复完成"}
+
+    movies.run_scrape_batch = fake_batch  # type: ignore[method-assign]
+    result = asyncio.run(movies.recover_interrupted_scrapes())
+    assert result["interrupted"] == 2
+    assert result["restarted"] == 1
+    assert captured["sourceIds"] == [enabled["id"]]
+    assert captured["kwargs"] == {"fetch_details": True, "skip_existing": True}
+
+    for source_id in (enabled["id"], disabled["id"]):
+        logs = test_client.get(
+            f"/api/custom-sources/{source_id}/logs", headers=headers
+        ).json()["items"]
+        assert len(logs) == 1
+        assert logs[0]["status"] == "error"
+        assert "容器重启" in logs[0]["message"]
+        assert logs[0]["finishedAt"]
+        assert any("自动重新采集" in line for line in logs[0]["logs"])
+
+
 def test_code_normalize_rules_strip_fc2_ppv(test_client: TestClient) -> None:
     """番号归一化规则：先大写再按规则改写，FC2-PPV-5015048 收敛成 FC2-5015048。"""
     service = test_client.app.state.container.custom_scraper

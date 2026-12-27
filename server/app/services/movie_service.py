@@ -184,6 +184,7 @@ class MovieService:
         # 运行中的采集日志行：开始时就落库，进度按节流回写，结束后复用同一行收尾
         self._active_log_ids: dict[str, int] = {}
         self._active_log_at: dict[str, float] = {}
+        self._recovery_task: asyncio.Task[Any] | None = None
         self._parallel_meta: dict[str, int] = {}
         # 站点级互斥锁：同一域名的多条采集规则必须严格串行，避免并发触发风控
         self._site_locks: dict[str, asyncio.Lock] = {}
@@ -1429,6 +1430,99 @@ class MovieService:
             )
             return empty
         return dict(progress)
+
+    def start_interrupted_scrape_recovery(self) -> None:
+        """容器启动后在后台恢复中断采集，不阻塞 API 就绪。"""
+        if self._recovery_task is None or self._recovery_task.done():
+            self._recovery_task = asyncio.create_task(
+                self._recover_interrupted_scrapes_safe(),
+                name="avspider-scrape-recovery",
+            )
+
+    async def stop_interrupted_scrape_recovery(self) -> None:
+        task = self._recovery_task
+        self._recovery_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    async def _recover_interrupted_scrapes_safe(self) -> None:
+        try:
+            result = await self.recover_interrupted_scrapes()
+            if result.get("interrupted"):
+                logger.info("中断采集恢复结果: %s", result)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("自动恢复中断采集失败")
+
+    async def recover_interrupted_scrapes(self) -> dict[str, Any]:
+        """收尾上次进程遗留的 running 日志，并重新执行仍启用的采集源。
+
+        内存中的协程无法跨容器重启续传，因此采用整源重跑；入库、墓碑和番号
+        判重负责消除重复，批量接口继续保证同站点串行、异站点并行。
+        """
+        with self.db.session() as conn:
+            rows = conn.execute(
+                "SELECT id, source_id, message, logs_json FROM custom_scrape_logs "
+                "WHERE status = 'running' ORDER BY id"
+            ).fetchall()
+        if not rows:
+            return {"interrupted": 0, "restarted": 0, "sourceIds": []}
+
+        enabled_ids = {
+            str(item.get("id") or "")
+            for item in self.custom.list_sources()
+            if item.get("enabled")
+        }
+        interrupted_at = utc_now_iso()
+        candidates: list[str] = []
+        seen: set[str] = set()
+        with self.db.session() as conn:
+            for row in rows:
+                source_id = str(row["source_id"])
+                try:
+                    detail_logs = json.loads(row["logs_json"] or "[]")
+                    if not isinstance(detail_logs, list):
+                        detail_logs = []
+                except (TypeError, ValueError):
+                    detail_logs = []
+                detail_logs.append("容器重启，原采集中断；仍启用的规则将自动重新采集")
+                conn.execute(
+                    "UPDATE custom_scrape_logs SET status = 'error', finished_at = ?, "
+                    "message = ?, logs_json = ? WHERE id = ? AND status = 'running'",
+                    (
+                        interrupted_at,
+                        "容器重启导致任务中断，已自动发起恢复采集",
+                        json.dumps(detail_logs, ensure_ascii=False),
+                        int(row["id"]),
+                    ),
+                )
+                self._active_log_ids.pop(source_id, None)
+                self._active_log_at.pop(source_id, None)
+                if source_id in enabled_ids and source_id not in seen:
+                    seen.add(source_id)
+                    candidates.append(source_id)
+
+        if not candidates:
+            return {"interrupted": len(rows), "restarted": 0, "sourceIds": []}
+
+        logger.warning("检测到 %s 条中断采集日志，自动重跑 %s 个采集源", len(rows), len(candidates))
+        result = await self.run_scrape_batch(
+            candidates,
+            fetch_details=True,
+            skip_existing=True,
+        )
+        return {
+            "interrupted": len(rows),
+            "restarted": len(candidates),
+            "sourceIds": candidates,
+            "message": result.get("message") or "",
+        }
 
     def _start_scrape_log(self, source_id: str, started_at: str) -> int | None:
         """采集开始就先落一条 running 日志，避免并行采集时日志页看不到任务。
