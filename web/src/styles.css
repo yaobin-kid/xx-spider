@@ -2220,6 +2220,34 @@ th {
   }
 }
 
+.clear-range-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.clear-range-dialog .modal-header p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.clear-range-warning {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger, #ef4444) 35%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #ef4444) 9%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.clear-range-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
 /* 相关推荐 / 相似影片卡片 */
 .similar-grid {
   display: grid;

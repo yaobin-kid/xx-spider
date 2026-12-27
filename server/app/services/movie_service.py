@@ -1905,6 +1905,12 @@ class MovieService:
                                 continue
                             merged[key] = value
                         item = merged
+                    if not str(item.get("coverUrl") or "").strip():
+                        failed += 1
+                        msg = "仍未采集到电影封面，未入库"
+                        add_log(f"{tag} {label}：{msg}")
+                        self._record_scrape_failure(source_id, item, msg)
+                        continue
                     valid_magnets = [
                         m
                         for m in (item.get("magnets") or [])
@@ -2183,6 +2189,14 @@ class MovieService:
                     ):
                         skipped_count += 1
                         add_log(f"{tag} {label}：已入库（同番号 {detail_code}），跳过")
+                        return
+
+                    # 没有封面地址的影片不入库；记入失败队列，修正封面规则后可单独重试。
+                    if action == "list" and not str(item.get("coverUrl") or "").strip():
+                        detail_failures += 1
+                        msg = "未采集到电影封面，未入库（检查列表与详情的封面规则）"
+                        add_log(f"{tag} {label}：{msg}")
+                        self._record_scrape_failure(source_id, item, msg)
                         return
 
                     # 仅在采集入库场景强制“有磁力才入库”，避免本地库出现无法下载的空条目
@@ -2552,27 +2566,44 @@ class MovieService:
         return True
 
     async def delete_movies_by_source(
-        self, source_id: str, *, keep_tombstones: bool = False
+        self,
+        source_id: str,
+        *,
+        keep_tombstones: bool = False,
+        created_from: str = "",
+        created_to: str = "",
     ) -> int:
-        """Delete every movie of one source and its local files (physical delete).
+        """按采集源删除影片及本地文件，可用入库时间范围限定。
 
         keep_tombstones=True 时保留墓碑（防止再次采集回来）；
-        默认 False 表示“清空数据”式彻底清理，连墓碑一起删除，之后可以重新采集入库。
+        默认 False 表示“清空数据”式彻底清理。按时间段清理时只移除本次影片
+        对应的墓碑，不影响其它时间段；不传时间仍清空整个源。
         """
+        where = "source_id = ?"
+        movie_where = "m.source_id = ?"
+        params: list[Any] = [source_id]
+        if created_from:
+            where += " AND created_at >= ?"
+            movie_where += " AND m.created_at >= ?"
+            params.append(created_from)
+        if created_to:
+            where += " AND created_at < ?"
+            movie_where += " AND m.created_at < ?"
+            params.append(created_to)
         with self.db.session() as conn:
             rows = conn.execute(
                 "SELECT id, external_id, title, code, cover_local_path, detail_local_path "
-                "FROM movies WHERE source_id = ?",
-                (source_id,),
+                f"FROM movies WHERE {where}",
+                params,
             ).fetchall()
             if not rows:
                 return 0
             image_rows = conn.execute(
                 "SELECT mi.local_path FROM movie_images mi "
-                "JOIN movies m ON m.id = mi.movie_id WHERE m.source_id = ?",
-                (source_id,),
+                f"JOIN movies m ON m.id = mi.movie_id WHERE {movie_where}",
+                params,
             ).fetchall()
-            conn.execute("DELETE FROM movies WHERE source_id = ?", (source_id,))
+            conn.execute(f"DELETE FROM movies WHERE {where}", params)
             if keep_tombstones:
                 now = utc_now_iso()
                 conn.executemany(
@@ -2589,6 +2620,11 @@ class MovieService:
                         (source_id, r["external_id"], r["title"] or "", r["code"] or "", now)
                         for r in rows
                     ],
+                )
+            elif created_from or created_to:
+                conn.executemany(
+                    "DELETE FROM deleted_movies WHERE source_id = ? AND external_id = ?",
+                    [(source_id, row["external_id"]) for row in rows],
                 )
             else:
                 conn.execute("DELETE FROM deleted_movies WHERE source_id = ?", (source_id,))

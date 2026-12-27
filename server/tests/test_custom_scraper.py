@@ -432,6 +432,7 @@ def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestCli
     assert movie["isNew"] is True
 
     detail = test_client.get(f"/api/movies/{movie['id']}", headers=headers).json()
+    assert detail["createdAt"] == movie["createdAt"]
     assert detail["imageCount"] == 2
     first_image = test_client.get(f"/api/movies/{movie['id']}/images/0", headers=headers)
     assert first_image.status_code == 200
@@ -444,6 +445,42 @@ def test_custom_source_scrape_requires_magnet_and_marks_new(test_client: TestCli
     assert test_client.get(f"/api/movies/{movie['id']}/images/0", headers=headers).status_code == 404
     listing = test_client.get("/api/movies", headers=headers).json()
     assert listing["total"] == 0
+
+
+def test_scrape_requires_cover_before_saving(test_client: TestClient) -> None:
+    """列表和详情都没有封面地址时不入库，并进入失败队列等待修正规则后重试。"""
+    headers = _login_headers(test_client)
+    _install_fake_fetch(test_client)
+    definition = copy.deepcopy(DEFINITION)
+    definition["list"]["fields"].pop("coverUrl", None)
+    definition["detail"]["fields"]["coverUrl"] = {"selector": ".missing", "attr": "src"}
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "无封面源", "enabled": True, "definition": definition},
+        headers=headers,
+    )
+    source_id = created.json()["id"]
+    run = test_client.post(
+        "/api/scrape/run",
+        json={
+            "sourceId": source_id,
+            "action": "list",
+            "page": 1,
+            "pages": 1,
+            "fetchDetails": True,
+        },
+        headers=headers,
+    )
+    assert run.status_code == 200, run.text
+    body = run.json()
+    assert body["savedCount"] == 0
+    assert body["detailFailedCount"] == 2
+    assert any("未采集到电影封面" in line for line in body["logs"])
+    assert test_client.get("/api/movies", headers=headers).json()["total"] == 0
+    failures = test_client.get(
+        f"/api/custom-sources/{source_id}/failures", headers=headers
+    ).json()
+    assert failures["unresolvedCount"] == 2
 
 
 def test_clear_custom_source_movies(test_client: TestClient) -> None:
@@ -480,6 +517,51 @@ def test_clear_custom_source_movies(test_client: TestClient) -> None:
     assert again.status_code == 200
     assert again.json()["savedCount"] == 1
     assert test_client.get(query, headers=headers).json()["total"] == 1
+
+
+def test_clear_custom_source_movies_by_created_at(test_client: TestClient) -> None:
+    """按入库时间段清空，只删除范围内影片及对应墓碑。"""
+    headers = _login_headers(test_client)
+    created = test_client.post(
+        "/api/custom-sources",
+        json={"name": "按时间清理", "enabled": True, "definition": DEFINITION},
+        headers=headers,
+    )
+    source_id = created.json()["id"]
+    db = test_client.app.state.container.db
+    with db.session() as conn:
+        for ext, day in (("old", "09"), ("target", "11"), ("new", "12")):
+            stamp = f"2026-12-{day}T08:00:00+00:00"
+            conn.execute(
+                "INSERT INTO movies (source_id, external_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (source_id, ext, f"影片 {ext}", stamp, stamp),
+            )
+            conn.execute(
+                "INSERT INTO deleted_movies (source_id, external_id, title, deleted_at) "
+                "VALUES (?, ?, ?, ?)",
+                (source_id, ext, f"影片 {ext}", stamp),
+            )
+
+    cleared = test_client.delete(
+        f"/api/custom-sources/{source_id}/movies",
+        params={
+            "createdFrom": "2026-12-10T00:00:00+00:00",
+            "createdTo": "2026-12-12T00:00:00+00:00",
+        },
+        headers=headers,
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["deleted"] == 1
+    movies = test_client.get(
+        f"/api/movies?sourceId={source_id}&size=100", headers=headers
+    ).json()
+    assert {item["externalId"] for item in movies["items"]} == {"old", "new"}
+    with db.session() as conn:
+        tombstones = conn.execute(
+            "SELECT external_id FROM deleted_movies WHERE source_id = ?", (source_id,)
+        ).fetchall()
+    assert {row["external_id"] for row in tombstones} == {"old", "new"}
 
 
 def test_delete_custom_source_removes_collected_movies(test_client: TestClient) -> None:

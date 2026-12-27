@@ -23,6 +23,13 @@ const MATCH_LABELS: Record<string, string> = {
   tag: "标签相同",
 };
 
+function formatCreatedAt(value: string): string {
+  if (!value) return "-";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
 export function MovieDetailModal({
   movieId,
   onClose,
@@ -217,6 +224,7 @@ export function MovieDetailModal({
                 <div><span>日期</span><strong>{detail.releaseDate || "-"}</strong></div>
                 <div><span>时长</span><strong>{detail.duration || "-"}</strong></div>
                 <div><span>片商</span><strong>{detail.studio || "-"}</strong></div>
+                <div><span>入库时间</span><strong>{formatCreatedAt(detail.createdAt)}</strong></div>
               </div>
 
               {detail.actors.length > 0 && (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -85,12 +86,25 @@ async def delete_custom_source(
 @router.delete("/custom-sources/{source_id}/movies")
 async def clear_custom_source_movies(
     source_id: str,
+    createdFrom: str = Query(default="", description="入库时间起点（ISO，含）"),
+    createdTo: str = Query(default="", description="入库时间终点（ISO，不含）"),
     _: UserInfo = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     if not source_id.startswith("custom_"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的自定义采集源 ID")
-    deleted = await container.movies.delete_movies_by_source(source_id)
+    for value in (createdFrom, createdTo):
+        if value:
+            try:
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="入库时间筛选格式不正确",
+                ) from exc
+    deleted = await container.movies.delete_movies_by_source(
+        source_id, created_from=createdFrom, created_to=createdTo
+    )
     return {"ok": True, "deleted": deleted}
 
 

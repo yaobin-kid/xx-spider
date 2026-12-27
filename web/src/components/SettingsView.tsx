@@ -153,6 +153,9 @@ export function SettingsView({ onToast }: Props) {
   const [wizardKey, setWizardKey] = useState(0);
   const [collectingId, setCollectingId] = useState<string | null>(null);
   const [clearingId, setClearingId] = useState<string | null>(null);
+  const [clearTarget, setClearTarget] = useState<CustomSource | null>(null);
+  const [clearFrom, setClearFrom] = useState("");
+  const [clearTo, setClearTo] = useState("");
   const [collectResult, setCollectResult] = useState<{
     name: string;
     message: string;
@@ -506,17 +509,41 @@ export function SettingsView({ onToast }: Props) {
     }
   };
 
-  const handleClearCustomMovies = async (source: CustomSource) => {
-    if (
-      !window.confirm(
-        `确定清空采集源“${source.name}”已入库的全部影片吗？封面、详情和剧照文件会一起删除，操作不可恢复。`,
-      )
-    )
+  const openClearDialog = (source: CustomSource) => {
+    setClearTarget(source);
+    setClearFrom("");
+    setClearTo("");
+  };
+
+  const handleClearCustomMovies = async () => {
+    const source = clearTarget;
+    if (!source) return;
+    if (clearFrom && clearTo && clearFrom > clearTo) {
+      onToast("开始日期不能晚于结束日期");
       return;
+    }
+    // 浏览器本地日期转成 UTC 边界；结束日期用次日 0 点，保证整天都包含。
+    const createdFrom = clearFrom
+      ? new Date(`${clearFrom}T00:00:00`).toISOString()
+      : undefined;
+    let createdTo: string | undefined;
+    if (clearTo) {
+      const end = new Date(`${clearTo}T00:00:00`);
+      end.setDate(end.getDate() + 1);
+      createdTo = end.toISOString();
+    }
     setClearingId(source.id);
     try {
-      const res = await clearCustomSourceMovies(source.id);
-      onToast(res.deleted > 0 ? `已清空 ${res.deleted} 部影片，可重新采集` : "该采集源暂无已入库影片");
+      const res = await clearCustomSourceMovies(source.id, { createdFrom, createdTo });
+      const rangeText = clearFrom || clearTo
+        ? `（${clearFrom || "最早"} 至 ${clearTo || "现在"}）`
+        : "";
+      onToast(
+        res.deleted > 0
+          ? `已清空 ${res.deleted} 部影片${rangeText}，可重新采集`
+          : "该时间范围内没有已入库影片",
+      );
+      setClearTarget(null);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "清空失败");
     } finally {
@@ -1264,7 +1291,7 @@ export function SettingsView({ onToast }: Props) {
                     <button
                       className="btn btn-secondary btn-sm"
                       disabled={clearingId === source.id || collectingId === source.id}
-                      onClick={() => handleClearCustomMovies(source)}
+                      onClick={() => openClearDialog(source)}
                     >
                       {clearingId === source.id ? "清理中..." : "清空数据"}
                     </button>
@@ -1802,6 +1829,73 @@ export function SettingsView({ onToast }: Props) {
                 }}
               >
                 复制 Token
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {clearTarget && (
+        <div className="modal-backdrop" onClick={() => !clearingId && setClearTarget(null)}>
+          <div
+            className="modal-panel clear-range-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div>
+                <h2>清空「{clearTarget.name}」的数据</h2>
+                <p>按影片入库时间筛选；留空表示不限制该端。</p>
+              </div>
+              <button
+                className="btn btn-secondary btn-sm"
+                disabled={Boolean(clearingId)}
+                onClick={() => setClearTarget(null)}
+              >
+                关闭
+              </button>
+            </div>
+            <div className="form-grid">
+              <div className="field">
+                <label>入库开始日期（含）</label>
+                <input
+                  type="date"
+                  value={clearFrom}
+                  max={clearTo || undefined}
+                  onChange={(e) => setClearFrom(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label>入库结束日期（含）</label>
+                <input
+                  type="date"
+                  value={clearTo}
+                  min={clearFrom || undefined}
+                  onChange={(e) => setClearTo(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="clear-range-warning">
+              {clearFrom || clearTo
+                ? `将删除 ${clearFrom || "最早时间"} 至 ${clearTo || "现在"} 入库的影片。`
+                : "未选择日期，将清空该采集源的全部影片。"}
+              封面、详情和剧照文件会一起删除，操作不可恢复；删除后可重新采集。
+            </div>
+            <div className="clear-range-actions">
+              <button
+                className="btn btn-secondary"
+                disabled={Boolean(clearingId)}
+                onClick={() => {
+                  setClearFrom("");
+                  setClearTo("");
+                }}
+              >
+                清除日期
+              </button>
+              <button
+                className="btn btn-danger"
+                disabled={Boolean(clearingId)}
+                onClick={handleClearCustomMovies}
+              >
+                {clearingId ? "清理中..." : clearFrom || clearTo ? "删除该时间段" : "确认清空全部"}
               </button>
             </div>
           </div>

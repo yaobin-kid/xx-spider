@@ -425,8 +425,13 @@ export function deleteCustomSource(sourceId: string): Promise<{ ok: boolean }> {
 
 export function clearCustomSourceMovies(
   sourceId: string,
+  range: { createdFrom?: string; createdTo?: string } = {},
 ): Promise<{ ok: boolean; deleted: number }> {
-  return request<{ ok: boolean; deleted: number }>(`/api/custom-sources/${sourceId}/movies`, {
+  const sp = new URLSearchParams();
+  if (range.createdFrom) sp.set("createdFrom", range.createdFrom);
+  if (range.createdTo) sp.set("createdTo", range.createdTo);
+  const qs = sp.size ? `?${sp.toString()}` : "";
+  return request<{ ok: boolean; deleted: number }>(`/api/custom-sources/${sourceId}/movies${qs}`, {
     method: "DELETE",
   });
 }
